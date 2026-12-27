@@ -32,8 +32,9 @@ import subprocess
 import sys
 import time
 import urllib.request
+import zipfile
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 NAME = "game-store-helper"
 HOME = os.path.expanduser("~")
 CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), NAME)
@@ -106,6 +107,10 @@ RECIPES = {
         "url": "https://download.amazongames.com/AmazonGamesSetup.exe",
         "exe": ["users/steamuser/AppData/Local/Amazon Games/App/Amazon Games.exe"]},
 }
+# GOG Galaxy updates itself in five parts. Where each part is, below drive_c:
+GOG_DATA = "ProgramData/GOG.com/Galaxy"
+GOG_PARTS = {"client": None, "commservice": "redists", "overlay": "redists", "peer": "redists", "updater": "redists"}
+GOG_LISTS = "https://cfg.gog.com/desktop-galaxy-{part}/{number}/master/files-windows.json"
 CONNECTIONS = 256    # so many windows connections an X11 desktop allows, all programs together
 CROWDED = 170        # above this one more store can be too much
 
@@ -1266,6 +1271,12 @@ def cmd_open(a):
     if key == "gog":
         for name in repair_dos_games():
             log("old DOS game repaired:", name)
+        if unfinished_update(entry["prefix"]) and not prefix_processes(entry["prefix"]):
+            notice("GOG Galaxy finishes its update", "This takes a moment, then it opens.")
+            try:
+                finish_update(entry["prefix"])
+            except UPDATE_ERRORS as e:                         # GOG works without it, so it opens anyway
+                log("update not finished:", e)
     os.execvpe(need_umu(), [need_umu(), exe, *r.get("start", [])], env)
 
 
@@ -1363,6 +1374,159 @@ def repair_dos_games():
     return names
 
 
+# -- an update of GOG Galaxy that cannot finish
+def gog_prefixes():
+    """{prefix: name} of all GOG Galaxy installations we know."""
+    entry = read_store_list().get("gog")
+    found = {os.path.realpath(entry["prefix"]): "GOG Galaxy"} if isinstance(entry, dict) and entry.get("prefix") else {}
+    for key, _, data in lutris_stores():
+        prefix = str(data["game"].get("prefix") or "")
+        if key == "gog" and prefix:
+            found.setdefault(os.path.realpath(prefix), str(data.get("name") or "GOG Galaxy"))
+    return found
+
+
+def unfinished_update(prefix):
+    """GOG's last step after an update fails in Wine: GOG restarts itself with other rights, and its updater takes that
+    for an error (exit code -31). It takes back a part of the update, never saves the version, and offers the same
+    update for ever. Gives (number of the file lists, {part: version}) if that happened and was not repaired, or None."""
+    data = os.path.join(prefix, "drive_c", GOG_DATA)
+    try:
+        with open(os.path.join(data, "logs/GalaxyUpdater-Normal.log"), "rb") as f:
+            f.seek(max(0, os.fstat(f.fileno()).st_size - 8_000_000))
+            text = f.read().decode("utf-8", "replace")
+    except OSError:
+        return None
+    start = text.rfind("Update is starting...")
+    last = text[start:] if start >= 0 else ""
+    if not re.search(r"Could not launch Client data migration after update!.*exit code -31\b", last):
+        return None
+    versions = dict(re.findall(r"for component 'desktop-galaxy-([a-z]+)'\. Remote version: (\d+(?:\.\d+)+), channel: 'master'", last))
+    if set(versions) != set(GOG_PARTS):
+        return None                                            # another kind of update than the one we know
+    saved = read_gog_versions(data)
+    if all(saved.get(f"desktop-galaxy-{part}Version") == v for part, v in versions.items()):
+        return None
+    number = re.search(r"/changelogs/(\d+)/", last)
+    return (number.group(1) if number else "8"), versions
+
+
+def read_gog_versions(data):
+    try:
+        with open(os.path.join(data, "selfupdate.json"), encoding="utf-8") as f:
+            saved = json.load(f)
+        return saved if isinstance(saved, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def get_gog(url, limit):
+    """Reads a file from GOG's own servers."""
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=60) as f:
+        data = f.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("a file is larger than expected")
+    return data
+
+
+def inside(folder, name):
+    """The full path of a file from GOG's list. Windows ignores capital letters, Linux does not. Never outside the folder."""
+    steps = str(name).replace("\\", "/").split("/")
+    if any(s in ("", ".", "..") or ":" in s for s in steps):
+        raise ValueError(f"strange file name in the list: {name}")
+    path = folder
+    for s in steps:
+        same = os.path.join(path, s)
+        if not os.path.lexists(same) and os.path.isdir(path):
+            same = next((os.path.join(path, n) for n in os.listdir(path) if n.lower() == s.lower()), same)
+        path = same
+    if not (os.path.realpath(path) + "/").startswith(os.path.realpath(folder) + "/"):
+        raise ValueError(f"this file would be outside the store: {name}")
+    return path
+
+
+def sha256_of(path):
+    check = hashlib.sha256()
+    try:
+        with open(path, "rb") as f:
+            for block in iter(lambda: f.read(1 << 20), b""):
+                check.update(block)
+    except OSError:
+        return None
+    return check.hexdigest()
+
+
+def finish_update(prefix):
+    """Puts the missing files of the update in place and saves the version, as GOG's updater should have done.
+    Every file is compared with GOG's own list. Nothing is changed before all files are here and correct.
+    Gives the number of files, or None if there was nothing to do."""
+    todo = unfinished_update(prefix)
+    if not todo:
+        return None
+    number, versions = todo
+    data = os.path.join(prefix, "drive_c", GOG_DATA)
+    exe = store_program("gog", prefix)
+    if not exe:
+        raise ValueError("GalaxyClient.exe was not found")
+    work = os.path.join(data, "game-store-helper-update")
+    shutil.rmtree(work, ignore_errors=True)
+    os.makedirs(work)
+    ready, done = [], []                                       # (new file, its place), (old file or None, its place)
+    try:
+        for part, sub in GOG_PARTS.items():
+            listing = json.loads(get_gog(GOG_LISTS.format(part=part, number=number), 20_000_000))
+            if listing["version"] != versions[part]:
+                raise ValueError("GOG has a newer version now. Open GOG, let it try to update once, then repair again")
+            base = listing["baseURI"]
+            if not re.match(r"https://[a-z0-9.-]+\.gog\.com/", base) or listing.get("symlinks"):
+                raise ValueError("GOG's file list looks different than expected")
+            folder = os.path.join(data, sub) if sub else os.path.dirname(exe)
+            for item in listing["files"]:
+                target, want = inside(folder, item["path"]), item["sha256"].lower()
+                if sha256_of(target) == want:
+                    continue
+                with zipfile.ZipFile(io.BytesIO(get_gog(base + "/" + item["resource"], 500_000_000))) as z:
+                    names = [n for n in z.namelist() if not n.endswith("/")]
+                    if len(names) != 1:
+                        raise ValueError(f"the download of {item['path']} looks different than expected")
+                    new = os.path.join(work, f"new-{len(ready)}")
+                    with z.open(names[0]) as src, open(new, "wb") as out:
+                        shutil.copyfileobj(src, out)
+                if sha256_of(new) != want:
+                    raise ValueError(f"the download of {item['path']} is damaged")
+                os.chmod(new, 0o755)
+                ready.append((new, target))
+        if prefix_processes(prefix):
+            raise ValueError("GOG was opened in the meantime")
+        for new, target in ready:
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            old = new + "-old" if os.path.exists(target) else None
+            if old:
+                os.replace(target, old)
+            done.append((old, target))
+            os.replace(new, target)
+        saved = read_gog_versions(data)
+        for part, v in versions.items():
+            saved[f"desktop-galaxy-{part}Channel"], saved[f"desktop-galaxy-{part}Version"] = "master", v
+        with open(os.path.join(work, "versions"), "w", encoding="utf-8") as f:
+            json.dump(saved, f, indent=5, sort_keys=True)
+        os.replace(os.path.join(work, "versions"), os.path.join(data, "selfupdate.json"))
+    except BaseException:                                      # also Ctrl+C: everything goes back
+        for old, target in reversed(done):
+            if old:
+                os.replace(old, target)
+            elif os.path.exists(target):
+                os.remove(target)
+        raise
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    log("update of GOG Galaxy finished:", versions["client"], "-", len(ready), "files")
+    return len(ready)
+
+
+UPDATE_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, zipfile.BadZipFile)
+
+
 def cmd_check(_):
     parts = missing_parts()
     umu = find_umu()
@@ -1388,10 +1552,13 @@ def cmd_check(_):
         say(f"  none found. Install one with: {NAME} setup")
     for name, place, state in rows:
         say(f"  {name:26} {place:20} {state}")
+    stuck = [name for prefix, name in gog_prefixes().items() if unfinished_update(prefix)]
+    for name in stuck:
+        say(f"  {name:26} {'update':20} can be better: its last update did not finish")
     dark = [] if parts else dark_dos_games()
     for path in dark:
         say(f"  {os.path.basename(os.path.dirname(path)):26} {'game':20} can be better: black picture")
-    if dark or any("can be better" in x[2] for x in rows):
+    if dark or stuck or any("can be better" in x[2] for x in rows):
         say(f"\nRepair them with: {NAME} repair   (you can undo it)")
 
 
@@ -1420,9 +1587,31 @@ def cmd_repair(a):
     games = [] if only else repair_dos_games()
     for name in games:
         say(f"{name}: repaired (old DOS game, its picture was black)")
+    finished = failed = 0
+    for prefix, name in (gog_prefixes() if only in (None, "gog") else {}).items():
+        if not unfinished_update(prefix):
+            continue
+        if prefix_processes(prefix):
+            failed += 1
+            say(f"{name}: its last update did not finish. Close the store and its games completely, then type: {NAME} repair gog")
+            continue
+        say(f"{name}: finishing its last update, please wait ...")
+        try:
+            n = finish_update(prefix)
+            finished += 1
+            say(f"{name}: update finished ({n} files). It is the newest version, there is nothing to undo.")
+        except UPDATE_ERRORS as e:
+            failed += 1
+            log("update not finished:", e)
+            say(f"{name}: the update could not be finished, nothing was changed. Reason: {e}")
     if count:
         say("Close the store and open it again to see the change.")
-    say("Undo: " + NAME + " undo" if count or games else "Nothing to repair.")
+    if count or games:
+        say("Undo: " + NAME + " undo")
+    elif not finished and not failed:
+        say("Nothing to repair.")
+    if failed:
+        sys.exit(1)
 
 
 def cmd_undo(_):
@@ -1462,7 +1651,7 @@ def main():
     c = sub.add_parser("open", help="open a store that was installed with setup")
     c.add_argument("store")
     c.set_defaults(do=cmd_open)
-    c = sub.add_parser("repair", help="give stores in Lutris the tested settings")
+    c = sub.add_parser("repair", help="give stores in Lutris the tested settings, finish a stuck update of GOG")
     c.add_argument("store", nargs="?")
     c.set_defaults(do=cmd_repair)
     sub.add_parser("check", help="look at your system and your stores").set_defaults(do=cmd_check)

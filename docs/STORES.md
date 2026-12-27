@@ -62,6 +62,20 @@ Some games need a setting of their own. We know one so far:
 
 - **Red Dead Redemption 2 (Epic), endless loading in Red Dead Online:** run the installer `VulkanRT-....exe` from the game folder once in the store's prefix, and set the DLL override `vulkan-1` to `native, builtin`.
 
+## GOG Galaxy: the update that never ends
+
+**What you see:** GOG offers an update. You press **Update now**, it says "Update Problem", and later it offers the same update again.
+
+**Why:** at the end of an update, GOG's updater starts `GalaxyClient.exe /migrateDataFrom=...`. In Wine every program runs as administrator, so the client starts itself again with other rights and ends with exit code -31, in its own log "Privilege de-elevation is needed". The updater takes that for an error (-53), takes back a part of the update and never saves the version in `selfupdate.json`. Seen with GOG Galaxy 2.1.13.83 under GE-Proton 11-19, three times out of three.
+
+**What `repair` does, only if GOG's log shows exactly this error:**
+
+1. It reads GOG's own file lists (`cfg.gog.com`) for the five parts of GOG Galaxy. The versions must be the ones from the log.
+2. It compares every file with the SHA-256 in the list, and downloads only the ones that differ, from `gog.com`.
+3. When all of them are here and correct, it puts them in place and saves the versions in `selfupdate.json`. If a step fails, everything goes back.
+
+GOG and its games must be closed. `open gog` does the same by itself before it starts GOG. There is no `undo` for it, because the result is the normal new version from GOG. Your games, sign-in and settings are not touched.
+
 ## Old DOS games from GOG: black picture
 
 Many classics on GOG run in DOSBox and are set to `output=overlay`. In our test the game ran, but its picture stayed black. With `output=opengl` the picture was there.

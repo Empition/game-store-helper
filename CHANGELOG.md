@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0
+
+- GOG Galaxy: repairs the update that never ends ("Update Problem", the same update is offered again and again). `check` shows it, `repair` finishes it, and `open gog` does it by itself
+- Every file of that update is compared with GOG's own list (SHA-256). If anything is wrong, nothing is changed
+
 ## 0.2.0
 
 First public version.

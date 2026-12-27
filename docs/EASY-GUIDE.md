@@ -71,6 +71,9 @@ Done. You can close the terminal.
 
 ## If something goes wrong
 
+**GOG Galaxy says "Update Problem", or offers the same update again and again**
+Close your game and GOG Galaxy completely (GOG: the wheel at the top left, then **Exit**). Then type `game-store-helper repair gog` and open GOG again. This can come back with the next version of GOG. The same command helps again.
+
 **"command not found" after `game-store-helper test`**
 Type `~/.local/bin/game-store-helper test` instead. After the next sign-in the short form usually works too.
 

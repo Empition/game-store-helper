@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests of setup, open, check, repair and undo with a pretend umu-run and a pretend download."""
-import json, os, shutil, subprocess, sys, tempfile, unittest
+import hashlib, io, json, os, pathlib, shutil, subprocess, sys, tempfile, unittest, zipfile
 HERE = os.path.dirname(os.path.abspath(__file__)); PROGRAM = os.path.join(HERE, "..", "game-store-helper")
 # runs the program with a pretend download
 START = f"""
@@ -9,8 +9,24 @@ sys.dont_write_bytecode = True
 l = importlib.machinery.SourceFileLoader('gsh', {PROGRAM!r}); g = importlib.util.module_from_spec(importlib.util.spec_from_loader('gsh', l)); l.exec_module(g)
 def download(key, folder):
     os.makedirs(folder, exist_ok=True); p = os.path.join(folder, g.RECIPES[key]['file']); open(p, 'w').write('MZ'); return p
-g.download = download; g.main()
+g.download = download
+if os.environ.get('FAKE_GOG'):
+    def get(url, limit):
+        with open(os.path.join(os.environ['FAKE_GOG'], url.replace('/', '_')), 'rb') as f: return f.read()
+    g.get_gog = get
+if os.environ.get('FAKE_BREAK'):
+    real = os.replace
+    def replace(a, b):
+        if str(b).endswith('selfupdate.json'): raise OSError('disk full')
+        real(a, b)
+    os.replace = replace
+g.main()
 """
+BASE = "https://content-system.gog.com/open_link/download?path=/open/galaxy/client"
+VERSIONS = {"client": "2.1.13.83", "commservice": "2.1.1.90", "overlay": "2.0.26.22", "peer": "1.2.33.1", "updater": "2.1.13.83"}
+def gog_log(versions=VERSIONS, error="Which gave the exit code -31."):
+    s = "x Update is starting...\n" + "".join(f"x Parsed metadata of 1 files for component 'desktop-galaxy-{c}'. Remote version: {v}, channel: 'master'. URI: {BASE}\n" for c, v in versions.items())
+    return s + "x File 'https://cfg.gog.com/changelogs/8/master/2.1.13/en-US.html.zip' downloaded.\n" + (f"x Could not launch Client data migration after update! Error Message: Failed upon the process ID 424. {error}\n" if error else "")
 YML = """game:
   exe: /x/drive_c/Program Files/GOG Galaxy/GalaxyClient.exe
   prefix: /x
@@ -65,6 +81,55 @@ class Stores(unittest.TestCase):
         self.assertIn("black picture", self.go("check").stdout); self.assertIn("Old [1]: repaired", self.go("repair").stdout); self.assertEqual(open(a, "rb").read(), b"[sdl]\r\nfullscreen=true\r\noutput=opengl\r\n")
         self.assertEqual((open(b, "rb").read(), open(c, "rb").read()), (b"output=surface\n", b"output=overlay\n")); self.go("undo"); self.assertIn(b"overlay", open(a, "rb").read())
         self.go("open", "gog"); self.assertIn(b"opengl", open(a, "rb").read(), "opening GOG repairs new games, too")
+    def stuck_gog(self):
+        """GOG after a failed update: the client is new, the updater went back to the old version."""
+        self.assertEqual(self.go("setup", "gog").returncode, 0); c = self.home + "/.local/share/game-store-helper/stores/gog/drive_c"; d = c + "/ProgramData/GOG.com/Galaxy"
+        self.web = self.home + "/web"; os.makedirs(self.web); os.makedirs(d + "/logs"); os.makedirs(d + "/redists/Web"); self.env["FAKE_GOG"] = self.web
+        files = {"client": {"GalaxyClient.exe": b"MZ\n"}, "commservice": {"GalaxyCommunication.exe": b"new comm"}, "overlay": {"overlay/a.pak": b"new pak"}, "peer": {"peer/GalaxyPeer.dll": b"dll"}, "updater": {"GalaxyUpdater.exe": b"new updater", "web/x.json": b"new x"}}
+        for part, content in files.items():
+            items = []
+            for name, data in content.items():
+                b = io.BytesIO(); z = zipfile.ZipFile(b, "w"); z.writestr(os.path.basename(name), data); z.close(); res = f"{part}/{name}.zip"; open(self.web + "/" + (BASE + "/" + res).replace("/", "_"), "wb").write(b.getvalue())
+                items.append({"path": name, "resource": res, "sha256": hashlib.sha256(data).hexdigest(), "size": 1})
+            self.listing(part, {"version": VERSIONS[part], "baseURI": BASE, "files": items, "symlinks": []})
+        for n, x in (("GalaxyUpdater.exe", "old updater"), ("GalaxyCommunication.exe", "old comm"), ("Web/x.json", "old x")): open(d + "/redists/" + n, "w").write(x)
+        open(d + "/selfupdate.json", "w").write('{"prefetched__desktop-galaxy-clientVersion": "2.1.13.83"}'); open(d + "/logs/GalaxyUpdater-Normal.log", "w").write(gog_log()); return d
+    def listing(self, part, data=None):
+        p = self.web + "/" + f"https://cfg.gog.com/desktop-galaxy-{part}/8/master/files-windows.json".replace("/", "_")
+        if data is None: return json.load(open(p))
+        json.dump(data, open(p, "w"))
+    def state(self, d): return {os.path.relpath(os.path.join(b, f), d): pathlib.Path(b, f).read_bytes() for b, _, fs in os.walk(d) for f in fs}
+    def test_stuck_update(self):
+        d = self.stuck_gog(); self.assertIn("update did not finish".replace("update", "its last update"), self.go("check").stdout)
+        self.assertNotIn("update", self.go("repair", "epic").stdout); r = self.go("repair"); self.assertEqual(r.returncode, 0, r.stdout + r.stderr); self.assertIn("update finished (5 files)", r.stdout)
+        s = self.state(d); self.assertEqual((s["redists/GalaxyUpdater.exe"], s["redists/GalaxyCommunication.exe"], s["redists/Web/x.json"], s["redists/overlay/a.pak"]), (b"new updater", b"new comm", b"new x", b"new pak")); self.assertNotIn("redists/web/x.json", s)
+        j = json.loads(s["selfupdate.json"]); self.assertEqual({k: j[f"desktop-galaxy-{k}Version"] for k in VERSIONS}, VERSIONS); self.assertEqual((j["desktop-galaxy-peerChannel"], j["prefetched__desktop-galaxy-clientVersion"]), ("master", "2.1.13.83"))
+        self.assertFalse(os.path.exists(d + "/game-store-helper-update")); self.assertIn("Nothing to repair", self.go("repair").stdout); self.assertNotIn("did not finish", self.go("check").stdout); self.assertIn("nothing to undo", self.go("undo").stdout)
+        new = dict(VERSIONS, client="2.1.14.1"); open(d + "/logs/GalaxyUpdater-Normal.log", "a").write(gog_log(new)); self.assertIn("did not finish", self.go("check").stdout, "the next update is found, too")
+        r = self.go("repair"); self.assertEqual(r.returncode, 1); self.assertIn("GOG has a newer version now", r.stdout)
+    def test_stuck_update_on_open(self):
+        d = self.stuck_gog(); r = self.go("open", "gog"); self.assertEqual(r.returncode, 0, r.stderr); self.assertEqual(self.state(d)["redists/GalaxyUpdater.exe"], b"new updater"); self.assertIn("GalaxyClient.exe", open(self.log).read().splitlines()[-1])
+        shutil.rmtree(self.web); open(d + "/selfupdate.json", "w").write("{}"); r = self.go("open", "gog"); self.assertEqual(r.returncode, 0, "without internet GOG opens anyway")
+    def test_healthy_updates_stay(self):
+        d = self.stuck_gog(); log = d + "/logs/GalaxyUpdater-Normal.log"; few = {k: v for k, v in VERSIONS.items() if k != "peer"}
+        for text in ("", gog_log(error=""), gog_log() + gog_log(error=""), gog_log(error="Which gave the exit code -310."), gog_log(few)):
+            open(log, "w").write(text); before = self.state(d); self.assertIn("Nothing to repair", self.go("repair").stdout); self.assertEqual(self.state(d), before)
+        os.remove(log); self.assertIn("Nothing to repair", self.go("repair").stdout)
+    def test_update_fails_without_harm(self):
+        d = self.stuck_gog(); before = self.state(d); good = self.listing("updater")
+        def refused(why):
+            r = self.go("repair"); self.assertEqual(r.returncode, 1, r.stdout + r.stderr); self.assertIn(why, r.stdout); self.assertIn("nothing was changed", r.stdout); self.assertEqual(self.state(d), before)
+        def change(**k): x = json.loads(json.dumps(good)); x["files"][1].update(k); self.listing("updater", x)
+        change(sha256="0" * 64); refused("is damaged")
+        for bad in ("../../../evil.exe", "/etc/evil", "C:\\evil.exe", "..\\evil.exe", "a//b"): change(path=bad); refused("strange file name")
+        os.symlink(self.home, d + "/redists/out"); change(path="out/evil.exe"); refused("outside the store"); os.remove(d + "/redists/out")
+        change(resource="none.zip"); refused("Reason"); self.listing("updater", dict(good, baseURI="https://example.com/gog.com/")); refused("looks different")
+        self.listing("updater", dict(good, baseURI="https://evil.com/.gog.com/")); refused("looks different"); self.listing("updater", {"version": "2.1.13.83"}); refused("Reason"); self.listing("updater", good)
+        self.env["FAKE_BREAK"] = "1"; refused("disk full"); del self.env["FAKE_BREAK"]; self.assertEqual(self.go("repair").returncode, 0)
+    def test_update_waits_for_open_store(self):
+        d = self.stuck_gog(); before = self.state(d); p = subprocess.Popen(["sleep", "60"], env=dict(self.env, WINEPREFIX=self.home + "/.local/share/game-store-helper/stores/gog"))
+        try: r = self.go("repair"); self.assertEqual(r.returncode, 1); self.assertIn("Close the store and its games completely", r.stdout); self.assertEqual(self.state(d), before)
+        finally: p.kill(); p.wait()
     def test_broken_lutris_files(self):
         for t in ("", "a: [", "game: 3", "game:\n  exe:\n", "- 1", "game:\n  exe: /x/GalaxyClient.exe\nsystem: null\n"): self.lutris(t); r = self.go("check"); self.assertEqual(r.returncode, 0, r.stderr); r = self.go("repair"); self.assertEqual(r.returncode, 0, r.stderr); self.go("undo")
 if __name__ == "__main__": unittest.main()
