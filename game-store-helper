@@ -1382,8 +1382,8 @@ def gog_prefixes():
     for key, _, data in lutris_stores():
         prefix = str(data["game"].get("prefix") or "")
         if key == "gog" and prefix:
-            found.setdefault(os.path.realpath(prefix), str(data.get("name") or "GOG Galaxy"))
-    return found
+            found.setdefault(os.path.realpath(prefix), "GOG Galaxy")    # its own name can be that of a game
+    return found if len(found) < 2 else {p: f"GOG Galaxy ({p})" for p in found}
 
 
 def unfinished_update(prefix):

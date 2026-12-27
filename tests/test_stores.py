@@ -110,6 +110,10 @@ class Stores(unittest.TestCase):
     def test_stuck_update_on_open(self):
         d = self.stuck_gog(); r = self.go("open", "gog"); self.assertEqual(r.returncode, 0, r.stderr); self.assertEqual(self.state(d)["redists/GalaxyUpdater.exe"], b"new updater"); self.assertIn("GalaxyClient.exe", open(self.log).read().splitlines()[-1])
         shutil.rmtree(self.web); open(d + "/selfupdate.json", "w").write("{}"); r = self.go("open", "gog"); self.assertEqual(r.returncode, 0, "without internet GOG opens anyway")
+    def test_stuck_update_in_lutris(self):
+        d = self.stuck_gog(); p = self.home + "/.local/share/game-store-helper/stores/gog"; os.remove(self.home + "/.config/game-store-helper/stores.json")
+        self.lutris(YML.replace("prefix: /x", "prefix: " + p).replace("Meine GOG ăî", "Some game")); self.assertRegex(self.go("check").stdout, "GOG Galaxy +update")
+        r = self.go("repair", "gog"); self.assertEqual(r.returncode, 0, r.stdout + r.stderr); self.assertIn("GOG Galaxy: update finished (5 files)", r.stdout); self.assertEqual(self.state(d)["redists/GalaxyUpdater.exe"], b"new updater")
     def test_healthy_updates_stay(self):
         d = self.stuck_gog(); log = d + "/logs/GalaxyUpdater-Normal.log"; few = {k: v for k, v in VERSIONS.items() if k != "peer"}
         for text in ("", gog_log(error=""), gog_log() + gog_log(error=""), gog_log(error="Which gave the exit code -310."), gog_log(few)):
