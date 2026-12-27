@@ -73,6 +73,8 @@ class Install(unittest.TestCase):
         self.assertNotEqual(self.run_it("add", "x", "../bad").returncode, 0)
         r = self.run_it("uninstall"); self.assertIn("Removed", r.stdout); left = [os.path.join(a, f) for a, _, fs in os.walk(self.home) for f in fs if not f.endswith(".lock")]
         self.assertEqual(left, [self.home + "/.config/game-store-helper/config.ini"]); self.assertIn("no ", self.run_it("status").stdout)
+    def test_short_output(self):
+        r = subprocess.run(["bash", "-c", f"'{sys.executable}' '{PROGRAM}' status | head -c 5"], env=self.env, capture_output=True, text=True); self.assertEqual(r.stderr, "")
     def test_other_folder(self):
         target = self.tmp.name + "/Apps/helper"; self.run_it("install", "--to", target); self.assertTrue(os.access(target + "/game-store-helper", os.X_OK)); open(target + "/keep.txt", "w").close()
         self.run_it("uninstall"); self.assertEqual(os.listdir(target), ["keep.txt"], "other files must stay")

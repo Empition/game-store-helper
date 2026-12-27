@@ -841,4 +841,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except BrokenPipeError:                                    # for example: game-store-helper status | head -1
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)

@@ -31,6 +31,8 @@ We do not use the X11 *bounding* shape. It would cut the window, but Xwayland th
 
 **Without a compositor** (X11 with desktop effects off) nothing can be transparent. The helper then waits and changes nothing.
 
+**Many stores at once:** X11 allows 256 connections by default, also under Xwayland. The helper needs one. On our PC GOG Galaxy with its helper programs held about 100, so with four stores, Steam and an installer open the limit was reached, and the next program that needed a connection stopped ("Maximum number of clients reached"). With Proton, `PROTON_USE_XALIA=0` saves about 5 for each store.
+
 **Known limit on Xfce (X11):** `xfwm4` reads the opacity of unmanaged windows only when they open. Windows that are recognised by judgement, and not by name, can therefore stay black there.
 
 **Limits everywhere:** soft shadows around a message are cut off, because they arrive as black. A pure black message without a border cannot be told from the background.

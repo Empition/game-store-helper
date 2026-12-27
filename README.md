@@ -48,8 +48,8 @@ game-store-helper test
 
 | Store | State |
 |---|---|
-| Epic Games | ❔ not yet tested with the real store in this version |
-| GOG Galaxy | ❔ not yet tested with the real store in this version |
+| Epic Games | ✅ works, tested with a real message ("All files verified") |
+| GOG Galaxy | ❔ prepared for its real message window, tested only with a copy of the fault. Please [tell us](CONTRIBUTING.md) |
 | Ubisoft Connect | ✅ nothing to repair: its messages are already see-through (checked with GE-Proton 11-19) |
 | EA app, Battle.net, Amazon Games, Rockstar Games, itch, Humble App, Legacy Games, IndieGala, Playnite, Big Fish Games, Wargaming | ❔ prepared, tested only with a copy of the fault. Please [tell us](CONTRIBUTING.md) |
 | Steam for Linux | not needed, it is a real Linux program |
@@ -59,12 +59,12 @@ game-store-helper test
 
 | Desktop | State |
 |---|---|
-| KDE Plasma on Wayland | ❔ not yet tested in this version |
+| KDE Plasma on Wayland | ✅ works, used on a real PC (Nobara 44, Plasma 6.8, NVIDIA) |
 | KDE Plasma, GNOME (Mutter), Xfce, Openbox with picom, all on X11 | ✅ pass our automatic tests |
 | GNOME on Wayland, Cinnamon and others | ❔ not tested |
 | Steam Deck in Gaming Mode | ❌ not for this. In Desktop Mode: ❔ not tested |
 
-> **Beta.** It may need changes on other systems. Please [tell us](CONTRIBUTING.md) what works for you.
+> **Beta.** So far used on one real PC only. It may need changes on other systems. Please [tell us](CONTRIBUTING.md) what works for you.
 
 ---
 
