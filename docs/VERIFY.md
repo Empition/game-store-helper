@@ -29,7 +29,7 @@ python3 tests/test_stores.py         # setup, open, check, repair and undo with 
 tests/desktops.sh                    # simulated stores on every installed X11 desktop, inside a virtual screen
 ```
 
-`tests/desktops.sh` needs Xvfb and `dbus-run-session`, and at least one of openbox with picom, xfwm4, kwin_x11 or mutter. The tests cover: one and two messages, black inside a message, clicks on and beside it, moving, resizing, closing, a stuck empty box, stopping, and that main windows, menus, games and other programs stay untouched.
+`tests/desktops.sh` needs Xvfb and `dbus-run-session`, and at least one of openbox with picom, xfwm4, kwin_x11 or mutter. The tests cover: one and two messages, black inside a message, clicks on and beside it, moving, resizing, closing, a stuck empty box, stopping (also at random moments), and that main windows, menus, games and other programs stay untouched.
 
 `tests/endurance.py` opens and closes hundreds of messages inside a test desktop and watches the memory.
 

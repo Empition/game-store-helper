@@ -365,6 +365,7 @@ class Helper:
         self.active = True
         self.names = [self.atom(n) for n in ("WM_CLASS", "WM_NAME", "_NET_WM_NAME", "_NET_WM_PID")]
         self.count = 0
+        self.stop = False
 
     # -- reading
     def atom(self, name):
@@ -597,7 +598,7 @@ class Helper:
         from Xlib import X
         busy = False
         gog = GogWatch()
-        while True:
+        while not self.stop:
             gog.look()
             self.d.flush()
             wait = (FAST if busy else SLOW) / 1000
@@ -660,8 +661,15 @@ def cmd_run(_):
         ctypes.CDLL(None).prctl(15, b"store-helper", 0, 0, 0)  # a readable name in the task manager
     except (OSError, AttributeError):
         pass
+    helper = None
+
+    def end(*_):
+        if helper is None or helper.stop:                      # still starting, or asked a second time
+            sys.exit(0)
+        helper.stop = True                                     # never in the middle of a talk with the desktop: that could hang
+
     for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        signal.signal(s, lambda *a: sys.exit(0))
+        signal.signal(s, end)
     from Xlib import error
     started = time.monotonic()
     while True:                                                # at sign-in the desktop may need a moment

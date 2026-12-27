@@ -122,5 +122,10 @@ while True:
         s = self.store("--cls", GOG, "--at", self.corner()); self.check_message(); type(self).helper.terminate(); type(self).helper.wait(5); time.sleep(.6)
         self.near(*self.spot(10, 10), (0, 0, 0), "after stopping the window is as before"); self.near(*self.spot(60, 200), RED)
         type(self).start(); self.check_message(); s.end()
+    def test_z_stop_at_any_moment(self):
+        s = self.store("--cls", GOG, "--at", self.corner()); self.check_message()
+        for n in range(25):
+            time.sleep(n * .013); type(self).helper.terminate(); self.assertEqual(type(self).helper.wait(5), 0, n); type(self).start()
+        self.check_message(); s.end()
 
 if __name__ == "__main__": unittest.main(verbosity=1)
