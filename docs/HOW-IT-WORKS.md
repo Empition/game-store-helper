@@ -6,7 +6,7 @@
 
 Stores draw a message in a window that is larger than the message and transparent around it. Under Wine or Proton with X11 (also inside a Wayland session, through Xwayland) such a window can get a 24-bit visual when it is drawn by the graphics card. A 24-bit window has no alpha channel, so transparent pixels arrive as RGB 0,0,0: a black box.
 
-Windows that Wine creates with a 32-bit visual are fine. Ubisoft Connect's message window is one of them. The helper leaves all 32-bit windows alone.
+Windows that Wine creates with a 32-bit visual are fine. The message windows of Ubisoft Connect and the EA app are among them. The helper leaves all 32-bit windows alone.
 
 ## How a message is recognised
 

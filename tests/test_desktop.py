@@ -115,6 +115,9 @@ while True:
         black = n = 0; end = time.monotonic() + 1.5
         while time.monotonic() < end: n += 1; black += self.colour(*self.spot(200, 60)) == (0, 0, 0)
         p.stdin.write("quit\n"); p.stdin.close(); p.wait(); p.stdout.close(); print(f"  black in {black} of {n} looks", file=sys.stderr); self.assertLess(black / n, 0.06)
+    def test_y_crash(self):
+        self.store("--cls", GOG, "--at", self.corner()); self.check_message(); type(self).helper.kill(); type(self).helper.wait(5); time.sleep(.5)
+        type(self).start(); time.sleep(.5); self.check_message()
     def test_z_stop_restores(self):
         s = self.store("--cls", GOG, "--at", self.corner()); self.check_message(); type(self).helper.terminate(); type(self).helper.wait(5); time.sleep(.6)
         self.near(*self.spot(10, 10), (0, 0, 0), "after stopping the window is as before"); self.near(*self.spot(60, 200), RED)

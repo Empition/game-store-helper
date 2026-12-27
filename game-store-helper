@@ -58,6 +58,10 @@ STORES = {
     "Steam for Windows": {"programs": ["steam.exe", "steamwebhelper.exe"]},
 }
 
+# Background programs of Wine and Proton. They are of no use in the list of "find".
+BACKGROUND = {"explorer.exe", "umu.exe", "steam.exe", "tabtip.exe", "xalia.exe", "conhost.exe", "services.exe",
+              "winedevice.exe", "plugplay.exe", "svchost.exe", "rpcss.exe", "start.exe", "wineboot.exe"}
+
 BLACK = 8            # colour values up to this count as black (0 to 255)
 GAP = 24             # that many empty lines separate two messages
 CORNER = 16          # size of the round corners that are copied exactly
@@ -680,7 +684,7 @@ def cmd_find(_):
             pid = helper.prop(w, "_NET_WM_PID")
             program = windows_program(pid[0]) if pid else ""
             program = program or next((n.lower() for n in (w.get_wm_class() or ()) if n.lower().endswith(".exe")), "")
-            if program and program not in ("explorer.exe", "umu.exe", "steam.exe"):
+            if program and program not in BACKGROUND:
                 store = helper.by_program.get(program)
                 rows.add((program, store[0] if store else "not known yet"))
         except Exception:
