@@ -133,7 +133,7 @@ class Stores(unittest.TestCase):
     # -- the automatic repair
     def pretend(self, *names):
         """Windows programs that run in GOG's folder."""
-        ps = [subprocess.Popen(["bash", "-c", f"exec -a 'C:\\\\GOG\\\\{n}' sleep 90"], env=dict(self.env, WINEPREFIX=self.gog), start_new_session=True) for n in names]
+        ps = [subprocess.Popen(["bash", "-c", f"exec -a '{n if ':' in n else 'C:' + chr(92) + 'GOG' + chr(92) + n}' sleep 90"], env=dict(self.env, WINEPREFIX=self.gog), start_new_session=True) for n in names]
         self.addCleanup(lambda: [(p.kill(), p.wait()) for p in ps]); time.sleep(.4); return ps
     def messages(self):
         try: return open(self.home + "/notes").read().splitlines()
@@ -148,7 +148,7 @@ class Stores(unittest.TestCase):
             db = sqlite3.connect(p + "/pga.db"); db.execute("CREATE TABLE games (id INTEGER, configpath TEXT)"); db.executemany("INSERT INTO games VALUES (?, ?)", ((9, "a-game"), (4, "gog-1"))); db.commit(); db.close()
         return d
     def test_auto(self):
-        d = self.auto(); ps = self.pretend("GalaxyClient.exe", "GalaxyUpdater.exe", "python.exe", "winedevice.exe"); r = self.go("auto", "now"); self.assertEqual(r.returncode, 0, r.stderr)
+        d = self.auto(); ps = self.pretend("GalaxyClient.exe", "GalaxyUpdater.exe", "python.exe", "winedevice.exe", "C:\\windows\\system32\\lsass.exe", "c:/windows/notepad.exe"); r = self.go("auto", "now"); self.assertEqual(r.returncode, 0, r.stderr)
         m = self.messages(); self.assertEqual(len(m), 2, m); self.assertRegex(m[0], "^Repairing GOG Galaxy .*closes now and opens again"); self.assertRegex(m[1], r"^GOG Galaxy is up to date \| The update is finished, version 2\.1\.13\.83\.$")
         self.assertTrue(all(p.poll() is not None for p in ps)); self.assertEqual(self.state(d)["redists/GalaxyUpdater.exe"], b"new updater")
         self.assertEqual(open(self.home + "/lutris.log").read().split(), ["lutris:rungameid/4"] * 2, "the store, not the game, and a second try"); self.go("auto", "now"); self.assertEqual(len(self.messages()), 2, "nothing more to do")

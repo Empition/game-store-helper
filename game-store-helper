@@ -1585,7 +1585,18 @@ class GogWatch:
 
 def gog_games(prefix):
     """Windows programs in GOG's folder that are neither GOG nor Wine, so probably a game."""
-    return sorted({n for n in prefix_processes(prefix).values() if n and n not in GOG_OWN and n not in BACKGROUND})
+    games = set()
+    for pid, name in prefix_processes(prefix).items():
+        if not name or name in GOG_OWN or name in BACKGROUND:
+            continue
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                first = f.read(4096).split(b"\0")[0].decode("utf-8", "replace")
+        except OSError:
+            continue                                           # it has ended
+        if not re.match(r'"?(\\\\\?\\)?[a-z]:[\\/]+windows[\\/]', first, re.IGNORECASE):    # C:\windows is Wine itself
+            games.add(name)
+    return sorted(games)
 
 
 def gog_writes(prefix):
