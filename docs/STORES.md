@@ -20,7 +20,15 @@ Install only **one store at a time**. With several stores open, an installation 
 
 Measured for 20 seconds, 50 seconds after the start, window open and nobody touching it. Processor: Ryzen 7 5800X, 100 % = one of 16 threads. Memory as PSS.
 
-@LOAD@
+| Store | Processor | Memory | Programs | Connections |
+|---|---|---|---|---|
+| Epic Games, before `repair` | 26 % | 5089 MB | 24 | 38 |
+| Epic Games, after | 14 % | 5018 MB | 23 | 32 |
+| Ubisoft Connect, before | 48 % | 2640 MB | 25 | 33 |
+| Ubisoft Connect, after | 45 % | 2269 MB | 23 | 28 |
+| GOG Galaxy, with our settings | 67 % | 2325 MB | 26 | not noted |
+
+One measurement each. The processor numbers change a lot from run to run (GOG shows a moving start page), so do not read a gain into them. What you can rely on: 5 to 6 connections and 1 to 2 programs less per store.
 
 We have no comparison with Windows on the same PC, so we do not claim one.
 
@@ -60,6 +68,6 @@ Many classics on GOG run in DOSBox and are set to `output=overlay`. In our test 
 
 - `game-store-helper check` lists these games.
 - `game-store-helper repair` changes only this one line. The original file is kept, and `game-store-helper undo` puts it back.
-- `game-store-helper open gog` does the same for newly installed games.
+- `game-store-helper open gog` does the same for newly installed games, each time it starts the store.
 
 Tested with one game: Dragons of Flame.

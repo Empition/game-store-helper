@@ -61,7 +61,14 @@ game-store-helper repair     # give the stores in Lutris the tested settings
 
 ## And the games?
 
-@GAMES@
+What we really played so far, on one PC:
+
+| Game | Store | Result |
+|---|---|---|
+| Dragons of Flame (1989) | GOG Galaxy, set up by this helper | ✅ installs and plays. The picture was black at first, `repair` fixes that |
+| Red Dead Redemption 2 | Epic Games, set up with Lutris | ✅ plays, also online, after [one extra step](docs/STORES.md#games) |
+
+Games from the other stores: ❔ not tested yet.
 
 **Not every game runs on Linux.** Some makers block it with their anti-cheat system, for example League of Legends. This helper cannot change that and does not try to. Look at [ProtonDB](https://www.protondb.com) and [Are We Anti-Cheat Yet](https://areweanticheatyet.com) before you buy.
 
