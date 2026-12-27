@@ -88,7 +88,7 @@ Games from the other stores: ❔ not tested yet.
 
 # For IT professionals
 
-Don't trust it, check it. **One Python file**, no ready-made programs, no telemetry, no administrator rights. It goes online only when you type `setup`, and then only to the maker of the store.
+Don't trust it, check it. **One Python file**, no ready-made programs, no telemetry, no administrator rights. It goes online in two cases: when you type `setup`, and to finish a stuck update of GOG Galaxy (`repair`, `open gog`). Then only to the maker of the store.
 
 ![The store shows a message in a black box, the helper makes that window invisible, cuts out the message, and shows it.](docs/how-it-works.svg)
 
