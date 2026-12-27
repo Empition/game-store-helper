@@ -11,7 +11,7 @@
 - **A new store with one command.** The helper downloads it from the maker's website, sets it up and puts it into your start menu.
 - **Settings that were tested.** For example, GOG Galaxy with sharp text instead of soft text.
 - **A repair for stores you already have in Lutris.** One command, and one command to undo it.
-- **GOG Galaxy updates that finish.** On Linux its update can fail with "Update Problem" and come back for ever. The helper finishes it.
+- **GOG Galaxy updates that finish.** On Linux its update can fail with "Update Problem" and come back for ever. The helper finishes it by itself and tells you when it is done. It never closes a game.
 - **No more black box** around the messages of your stores. The message stays, and you can click it.
 - **Your own files are safe.** It needs no administrator rights and does not change your games. One exception: old DOS games from GOG with a black picture get one line changed in their settings file, and you can undo it.
 
@@ -88,7 +88,7 @@ Games from the other stores: ❔ not tested yet.
 
 # For IT professionals
 
-Don't trust it, check it. **One Python file**, no ready-made programs, no telemetry, no administrator rights. It goes online in two cases: when you type `setup`, and to finish a stuck update of GOG Galaxy (`repair`, `open gog`). Then only to the maker of the store.
+Don't trust it, check it. **One Python file**, no ready-made programs, no telemetry, no administrator rights. It goes online in two cases: when you type `setup`, and to finish a stuck update of GOG Galaxy (automatic, you can switch it off with `auto off`). Then only to the maker of the store.
 
 ![The store shows a message in a black box, the helper makes that window invisible, cuts out the message, and shows it.](docs/how-it-works.svg)
 
@@ -101,7 +101,7 @@ Don't trust it, check it. **One Python file**, no ready-made programs, no teleme
 | [Contributing](CONTRIBUTING.md) | what helps most |
 | [Changelog](CHANGELOG.md) | versions |
 
-**Stores in one paragraph:** each store gets its own prefix under GE-Proton through `umu-run`, with the settings from [Stores and settings](docs/STORES.md), and drive G: for the games. `repair` adds only missing environment settings to the entries of Lutris, keeps your own values, and saves the old file first. For GOG Galaxy it also finishes a [stuck update](docs/STORES.md#gog-galaxy-the-update-that-never-ends).
+**Stores in one paragraph:** each store gets its own prefix under GE-Proton through `umu-run`, with the settings from [Stores and settings](docs/STORES.md), and drive G: for the games. `repair` adds only missing environment settings to the entries of Lutris, keeps your own values, and saves the old file first. For GOG Galaxy the helper also finishes a [stuck update](docs/STORES.md#gog-galaxy-the-update-that-never-ends).
 
 **Messages in one paragraph:** Wine gives some windows with per-pixel transparency a 24-bit X11 window, so the alpha channel is lost and "nothing" becomes black. The helper listens for new windows of known store programs. A window that is a message gets `_NET_WM_WINDOW_OPACITY = 0` and an input shape that covers only the message, so clicks still reach the store. A second, 32-bit window of ours shows the same picture with everything outside the message transparent. Nothing is injected into the store, and Wine is not changed.
 
@@ -117,6 +117,7 @@ game-store-helper setup [STORE]           install a store: epic, gog, ubisoft, b
 game-store-helper open STORE              open it (the start menu does the same)
 game-store-helper check                   look at your system and your stores
 game-store-helper repair [STORE]          give stores in Lutris the tested settings, finish a stuck update of GOG
+game-store-helper auto [on | off]          repair stuck updates of GOG automatically (on at the beginning)
 game-store-helper undo                    take back what repair changed
 game-store-helper test                    show a test message
 game-store-helper status                  the message helper: is it running, how many messages were repaired

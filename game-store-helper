@@ -27,14 +27,16 @@ import re
 import shlex
 import shutil
 import signal
+import sqlite3
 import struct
 import subprocess
 import sys
 import time
+import urllib.parse
 import urllib.request
 import zipfile
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 NAME = "game-store-helper"
 HOME = os.path.expanduser("~")
 CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), NAME)
@@ -111,6 +113,11 @@ RECIPES = {
 GOG_DATA = "ProgramData/GOG.com/Galaxy"
 GOG_PARTS = {"client": None, "commservice": "redists", "overlay": "redists", "peer": "redists", "updater": "redists"}
 GOG_LISTS = "https://cfg.gog.com/desktop-galaxy-{part}/{number}/master/files-windows.json"
+# Programs that belong to GOG Galaxy itself. Anything else in its Windows folder can be a game, and a game is never closed.
+GOG_OWN = {"galaxyclient.exe", "galaxyclient helper.exe", "galaxyclientservice.exe", "galaxycommunication.exe", "galaxyupdater.exe",
+           "galaxyoverlay.exe", "gog galaxy notifications renderer.exe", "qtwebengineprocess.exe", "crashreporter.exe", "python.exe"}
+SETTINGS = "settings"  # the section of config.ini that is not a store
+PAUSE = float(os.environ.get("GSH_PAUSE") or 5)    # seconds. The tests use a shorter one
 CONNECTIONS = 256    # so many windows connections an X11 desktop allows, all programs together
 CROWDED = 170        # above this one more store can be too much
 
@@ -178,6 +185,8 @@ def load_stores():
         log("config.ini cannot be read and is ignored:", str(e).splitlines()[0])
         return stores
     for section in ini.sections():
+        if section == SETTINGS:
+            continue
         entry = ini[section]
         if entry.get("enabled", "yes").strip().lower() in ("no", "off", "false", "0"):
             stores.pop(section, None)
@@ -587,7 +596,9 @@ class Helper:
         import select
         from Xlib import X
         busy = False
+        gog = GogWatch()
         while True:
+            gog.look()
             self.d.flush()
             wait = (FAST if busy else SLOW) / 1000
             if not self.d.pending_events():
@@ -719,6 +730,7 @@ def cmd_status(_):
     parts = missing_parts()
     say("  Missing parts:     ", install_hint(parts) if parts else "none")
     say("  Stores:            ", ", ".join(load_stores()))
+    say("  GOG updates:       ", "a stuck update is repaired automatically" if automatic() else f"not automatic (by hand: {NAME} repair gog)")
     say("  Your settings:     ", CONFIG if os.path.exists(CONFIG) else "none")
     if os.path.exists(LOG):
         with open(LOG, encoding="utf-8", errors="replace") as f:
@@ -755,7 +767,7 @@ def cmd_add(a):
     if not program.endswith(".exe") or "," in program or "/" in program or "\\" in program:
         sys.exit("The program must be a plain name such as store.exe. See: game-store-helper find")
     name = " ".join(a.name.split())
-    if not name or "]" in name or "[" in name:
+    if not name or "]" in name or "[" in name or name == SETTINGS:
         sys.exit("Please choose a simple name for the store.")
     os.makedirs(CONFIG_DIR, exist_ok=True)
     ini = configparser.ConfigParser(interpolation=None, strict=False)
@@ -1272,9 +1284,10 @@ def cmd_open(a):
         for name in repair_dos_games():
             log("old DOS game repaired:", name)
         if unfinished_update(entry["prefix"]) and not prefix_processes(entry["prefix"]):
-            notice("GOG Galaxy finishes its update", "This takes a moment, then it opens.")
+            notice("Repairing GOG Galaxy", "Its update did not finish. This takes a moment, then it opens.")
             try:
                 finish_update(entry["prefix"])
+                notice("GOG Galaxy is up to date", "The update is finished.")
             except UPDATE_ERRORS as e:                         # GOG works without it, so it opens anyway
                 log("update not finished:", e)
     os.execvpe(need_umu(), [need_umu(), exe, *r.get("start", [])], env)
@@ -1524,6 +1537,185 @@ def finish_update(prefix):
     return len(ready)
 
 
+def automatic():
+    """Whether a stuck update is repaired without being asked. The user can switch it off."""
+    ini = configparser.ConfigParser(interpolation=None, strict=False)
+    try:
+        ini.read(CONFIG, encoding="utf-8")
+        return ini.get(SETTINGS, "automatic", fallback="yes").strip().lower() not in ("no", "off", "false", "0")
+    except (configparser.Error, UnicodeDecodeError):
+        return True
+
+
+class GogWatch:
+    """Looks every few seconds, without the internet, whether an update of GOG Galaxy got stuck. If so, it starts the
+    repair as a program of its own (cmd_auto). Usually it only compares the time of one file."""
+    def __init__(self):
+        self.next = time.monotonic() + 5
+        self.folders, self.folders_until, self.seen, self.repair = [], 0, {}, None
+
+    def look(self):
+        now = time.monotonic()
+        if now < self.next:
+            return
+        self.next = now + 5
+        if self.repair and self.repair.poll() is None:
+            return
+        try:
+            if now >= self.folders_until:                      # a new store is found after a few minutes
+                self.folders, self.folders_until = list(gog_prefixes()), now + 300
+            for prefix in self.folders:
+                data = os.path.join(prefix, "drive_c", GOG_DATA)
+                times = [os.stat(p).st_mtime_ns if os.path.exists(p) else 0
+                         for p in (os.path.join(data, "logs/GalaxyUpdater-Normal.log"), os.path.join(data, "selfupdate.json"))]
+                if self.seen.get(prefix) == times and now < self.seen.get(prefix + " again", now + 1):
+                    continue
+                if not unfinished_update(prefix):
+                    self.seen[prefix] = times
+                    self.seen.pop(prefix + " again", None)
+                elif automatic():
+                    self.seen[prefix], self.seen[prefix + " again"] = times, now + 3600    # after a failure: once per hour
+                    self.repair = subprocess.Popen([sys.executable, os.path.realpath(__file__), "auto", "now"], cwd="/", start_new_session=True,
+                                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    return
+        except Exception as e:                                 # the messages of the stores are more important
+            log("cannot look after GOG Galaxy:", e)
+            self.next = now + 600
+
+
+def gog_games(prefix):
+    """Windows programs in GOG's folder that are neither GOG nor Wine, so probably a game."""
+    return sorted({n for n in prefix_processes(prefix).values() if n and n not in GOG_OWN and n not in BACKGROUND})
+
+
+def gog_writes(prefix):
+    """How many bytes GOG has written to the disk so far."""
+    total = 0
+    for pid in prefix_processes(prefix):
+        try:
+            with open(f"/proc/{pid}/io", encoding="ascii") as f:
+                total += int(re.search(r"(?m)^write_bytes: (\d+)", f.read()).group(1))
+        except (OSError, AttributeError):
+            pass
+    return total
+
+
+def close_gog(prefix):
+    """Closes GOG Galaxy like its own Exit, and only then what is left. False if a game was started meanwhile."""
+    for pid, name in prefix_processes(prefix).items():
+        if name in ("galaxyclient.exe", "galaxyupdater.exe"):
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+    end = time.monotonic() + 20
+    while prefix_processes(prefix) and time.monotonic() < end:
+        time.sleep(0.5)
+    if gog_games(prefix):
+        return False
+    close_prefix(prefix)
+    return not prefix_processes(prefix)
+
+
+def gog_opener(prefix):
+    """The command that opens GOG Galaxy again, or None."""
+    entry = read_store_list().get("gog")
+    if isinstance(entry, dict) and entry.get("prefix") and os.path.realpath(entry["prefix"]) == prefix:
+        return [sys.executable, os.path.realpath(__file__), "open", "gog"]
+    for key, path, data in lutris_stores():
+        game = data["game"]
+        if key != "gog" or os.path.realpath(str(game.get("prefix") or "")) != prefix or "rungame" in str(game.get("args")).lower():
+            continue                                           # an entry with runGame starts a game, not the store
+        base = os.path.dirname(os.path.dirname(path))
+        try:
+            db = sqlite3.connect(f"file:{urllib.parse.quote(os.path.join(base, 'pga.db'))}?mode=ro", uri=True, timeout=5)
+            try:
+                row = db.execute("SELECT id FROM games WHERE configpath = ?", (os.path.basename(path)[:-len(".yml")],)).fetchone()
+            finally:
+                db.close()
+        except sqlite3.Error:
+            row = None
+        start_lutris = ["flatpak", "run", "net.lutris.Lutris"] if "/.var/app/" in base else ["lutris"]
+        if row and shutil.which(start_lutris[0]):
+            return start_lutris + [f"lutris:rungameid/{row[0]}"]
+    return None
+
+
+def open_gog(prefix):
+    command = gog_opener(prefix)
+    if not command:
+        return False
+    for _ in range(3):                                         # Lutris ignores a start that comes too soon after the end
+        time.sleep(PAUSE * 2)
+        subprocess.Popen(command, cwd="/", start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        end = time.monotonic() + PAUSE * 5
+        while time.monotonic() < end:
+            if "galaxyclient.exe" in prefix_processes(prefix).values():
+                return True
+            time.sleep(0.5)
+    return False
+
+
+def repair_gog_now(prefix):
+    """Tells the user, closes GOG Galaxy, finishes its update, opens it again and tells the result. Never closes a game."""
+    parent, asked = os.getppid(), False
+    while True:                                                # wait for a good moment
+        if not unfinished_update(prefix) or os.getppid() != parent:
+            return
+        games = gog_games(prefix)
+        if games:
+            if not asked:
+                asked = True
+                log("the repair of GOG Galaxy waits for:", ", ".join(games))
+                notice("GOG Galaxy needs a repair", "Its update did not finish. Please save and close your game when you like. The repair then starts by itself.")
+            time.sleep(PAUSE)
+            continue
+        before = gog_writes(prefix)
+        time.sleep(PAUSE)
+        if gog_writes(prefix) - before < 2_000_000 * PAUSE and not gog_games(prefix):
+            break                                              # otherwise GOG is installing something, or a game has started
+    names = prefix_processes(prefix).values()
+    was_open = "galaxyclient.exe" in names or "galaxyupdater.exe" in names
+    notice("Repairing GOG Galaxy", "Its update did not finish. " + ("GOG closes now and opens again by itself." if was_open else "This takes a moment."))
+    try:
+        if was_open:
+            time.sleep(PAUSE)                                  # time to read it
+        if not close_gog(prefix):
+            raise ValueError("GOG Galaxy or a game is still open")
+        finish_update(prefix)
+        version = read_gog_versions(os.path.join(prefix, "drive_c", GOG_DATA)).get("desktop-galaxy-clientVersion", "")
+        done = "GOG Galaxy is up to date", f"The update is finished, version {version}."
+    except UPDATE_ERRORS as e:
+        log("update not finished:", e)
+        done = "GOG Galaxy could not be repaired", f"Nothing was changed. Reason: {e}"
+    if was_open and not gog_games(prefix) and not open_gog(prefix):
+        done = done[0], done[1] + " Please open GOG again yourself."
+    notice(*done)
+
+
+def cmd_auto(a):
+    if a.what == "now":                                        # started by GogWatch
+        os.makedirs(RUNTIME, exist_ok=True)
+        with open(os.path.join(RUNTIME, NAME + "-gog.lock"), "a", encoding="ascii") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                return
+            for prefix in gog_prefixes():
+                repair_gog_now(prefix)
+        return
+    if a.what:
+        os.makedirs(CONFIG_DIR, exist_ok=True)
+        ini = configparser.ConfigParser(interpolation=None, strict=False)
+        ini.read(CONFIG, encoding="utf-8")
+        if not ini.has_section(SETTINGS):
+            ini.add_section(SETTINGS)
+        ini[SETTINGS]["automatic"] = "yes" if a.what == "on" else "no"
+        with open(CONFIG, "w", encoding="utf-8") as f:
+            ini.write(f)
+    say("A stuck update of GOG Galaxy is repaired " + (f"automatically. Switch it off: {NAME} auto off" if automatic() else f"only when you type: {NAME} repair gog"))
+
+
 UPDATE_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, zipfile.BadZipFile)
 
 
@@ -1656,6 +1848,9 @@ def main():
     c.add_argument("store", nargs="?")
     c.set_defaults(do=cmd_repair)
     sub.add_parser("check", help="look at your system and your stores").set_defaults(do=cmd_check)
+    c = sub.add_parser("auto", help="repair stuck updates of GOG automatically: on or off")
+    c.add_argument("what", nargs="?", choices=("on", "off", "now"), metavar="on|off")
+    c.set_defaults(do=cmd_auto)
     sub.add_parser("undo", help="take back what repair changed").set_defaults(do=cmd_undo)
     c = sub.add_parser("test", help="show a test message")
     c.add_argument("--seconds", type=int, default=20)

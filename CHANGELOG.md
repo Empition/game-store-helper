@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+
+- A stuck update of GOG Galaxy is now repaired automatically, also if GOG is in Lutris. You get a message, GOG closes, the update is finished, GOG opens again, and a second message says that it is up to date
+- A game is never closed. If one is open, a message asks you to close it, and the repair waits
+- `auto off` switches this off, `auto on` switches it on again
+
 ## 0.3.0
 
 - GOG Galaxy: repairs the update that never ends ("Update Problem", the same update is offered again and again). `check` shows it, `repair` finishes it, and `open gog` does it by itself

@@ -46,7 +46,7 @@ We do not use the X11 *bounding* shape. It would cut the window, but Xwayland th
 | `~/.local/share/game-store-helper/` | the program (or the folder given with `--to`) |
 | `~/.local/bin/game-store-helper` | link to it |
 | `~/.config/autostart/game-store-helper.desktop` | start at sign-in |
-| `~/.config/game-store-helper/config.ini` | your own stores, only if you add some |
+| `~/.config/game-store-helper/config.ini` | your own stores and settings, only if you add some |
 | `~/.local/state/game-store-helper/log.txt` | times, store names and sizes of messages. Never their content. At most 200 KB, plus one older file |
 | `$XDG_RUNTIME_DIR/game-store-helper*.lock` | keeps it from running twice |
 
@@ -66,5 +66,7 @@ enabled = no
 - `always`: every window of this program is a message
 - `titles`: windows with these titles are messages
 - `enabled = no`: ignore a store from the built-in list
+
+The section `[settings]` is not a store. `automatic = no` there is the same as `game-store-helper auto off`.
 
 After a change: `game-store-helper stop`, then `game-store-helper start`.

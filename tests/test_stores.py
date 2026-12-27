@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests of setup, open, check, repair and undo with a pretend umu-run and a pretend download."""
-import hashlib, io, json, os, pathlib, shutil, subprocess, sys, tempfile, unittest, zipfile
+import hashlib, io, json, os, pathlib, shutil, sqlite3, subprocess, sys, tempfile, time, unittest, zipfile
 HERE = os.path.dirname(os.path.abspath(__file__)); PROGRAM = os.path.join(HERE, "..", "game-store-helper")
 # runs the program with a pretend download
 START = f"""
@@ -130,6 +130,65 @@ class Stores(unittest.TestCase):
         change(resource="none.zip"); refused("Reason"); self.listing("updater", dict(good, baseURI="https://example.com/gog.com/")); refused("looks different")
         self.listing("updater", dict(good, baseURI="https://evil.com/.gog.com/")); refused("looks different"); self.listing("updater", {"version": "2.1.13.83"}); refused("Reason"); self.listing("updater", good)
         self.env["FAKE_BREAK"] = "1"; refused("disk full"); del self.env["FAKE_BREAK"]; self.assertEqual(self.go("repair").returncode, 0)
+    # -- the automatic repair
+    def pretend(self, *names):
+        """Windows programs that run in GOG's folder."""
+        ps = [subprocess.Popen(["bash", "-c", f"exec -a 'C:\\\\GOG\\\\{n}' sleep 90"], env=dict(self.env, WINEPREFIX=self.gog), start_new_session=True) for n in names]
+        self.addCleanup(lambda: [(p.kill(), p.wait()) for p in ps]); time.sleep(.4); return ps
+    def messages(self):
+        try: return open(self.home + "/notes").read().splitlines()
+        except OSError: return []
+    def auto(self, lutris=True):
+        d = self.stuck_gog(); self.gog = self.home + "/.local/share/game-store-helper/stores/gog"; self.env["GSH_PAUSE"] = "0.3"
+        for name, text in (("notify-send", 'echo "${@: -2:1} | ${@: -1}" >> "$HOME/notes"'), ("lutris", 'echo "$*" >> "$HOME/lutris.log"; [ $(wc -l < "$HOME/lutris.log") -ge 2 ] && WINEPREFIX="$GOG" exec -a "C:/GOG/GalaxyClient.exe" sleep 8')):
+            open(f"{self.home}/bin/{name}", "w").write("#!/bin/bash\n" + text + "\n"); os.chmod(f"{self.home}/bin/{name}", 0o755)
+        if lutris:
+            os.remove(self.home + "/.config/game-store-helper/stores.json"); self.env["GOG"] = self.gog; y = YML.replace("prefix: /x", "prefix: " + self.gog)
+            self.lutris(y.replace("game:", "game:\n  args: /command=runGame /gameId=1")); p = self.home + "/.local/share/lutris"; os.rename(p + "/games/gog-1.yml", p + "/games/a-game.yml"); self.lutris(y)
+            db = sqlite3.connect(p + "/pga.db"); db.execute("CREATE TABLE games (id INTEGER, configpath TEXT)"); db.executemany("INSERT INTO games VALUES (?, ?)", ((9, "a-game"), (4, "gog-1"))); db.commit(); db.close()
+        return d
+    def test_auto(self):
+        d = self.auto(); ps = self.pretend("GalaxyClient.exe", "GalaxyUpdater.exe", "python.exe", "winedevice.exe"); r = self.go("auto", "now"); self.assertEqual(r.returncode, 0, r.stderr)
+        m = self.messages(); self.assertEqual(len(m), 2, m); self.assertRegex(m[0], "^Repairing GOG Galaxy .*closes now and opens again"); self.assertRegex(m[1], r"^GOG Galaxy is up to date \| The update is finished, version 2\.1\.13\.83\.$")
+        self.assertTrue(all(p.poll() is not None for p in ps)); self.assertEqual(self.state(d)["redists/GalaxyUpdater.exe"], b"new updater")
+        self.assertEqual(open(self.home + "/lutris.log").read().split(), ["lutris:rungameid/4"] * 2, "the store, not the game, and a second try"); self.go("auto", "now"); self.assertEqual(len(self.messages()), 2, "nothing more to do")
+    def test_auto_waits_for_the_game(self):
+        d = self.auto(); before = self.state(d); client, game = self.pretend("GalaxyClient.exe", "Cyberpunk2077.exe")
+        p = subprocess.Popen([sys.executable, "-c", START, "auto", "now"], env=self.env, stdout=subprocess.DEVNULL); time.sleep(4)
+        m = self.messages(); self.assertEqual(len(m), 1, m); self.assertIn("Please save and close your game", m[0]); self.assertEqual((client.poll(), game.poll(), self.state(d)), (None, None, before), "game and store stay open")
+        game.kill(); game.wait(); self.assertEqual(p.wait(60), 0); m = self.messages(); self.assertEqual(len(m), 3, m); self.assertIn("is up to date", m[2]); self.assertEqual(self.state(d)["redists/GalaxyUpdater.exe"], b"new updater")
+    def test_auto_when_closed_and_own_store(self):
+        d = self.auto(lutris=False); self.go("auto", "now"); m = self.messages(); self.assertEqual(len(m), 2, m); self.assertNotIn("closes", m[0]); self.assertNotIn("GalaxyClient", open(self.log).read(), "it was closed, so it stays closed")
+        self.assertEqual(self.state(d)["redists/GalaxyUpdater.exe"], b"new updater")
+    def test_auto_without_internet(self):
+        d = self.auto(); before = self.state(d); shutil.rmtree(self.web); self.pretend("GalaxyClient.exe"); self.go("auto", "now"); m = self.messages()
+        self.assertRegex(m[-1], "^GOG Galaxy could not be repaired .*Nothing was changed"); self.assertEqual(self.state(d), before); self.assertTrue(os.path.exists(self.home + "/lutris.log"), "GOG opens again")
+    def test_auto_switch(self):
+        self.assertIn("automatically", self.go("auto").stdout); self.assertIn("only when you type", self.go("auto", "off").stdout); self.assertIn("not automatic", self.go("status").stdout); self.assertNotIn("settings", self.go("status").stdout.split("Stores:")[1].splitlines()[0]); self.assertIn("automatically", self.go("auto", "on").stdout)
+    def test_watch(self):
+        d = self.auto(); code = START.replace("g.main()", "") + """
+import time
+calls = []
+class P:
+    def __init__(self, c, **k): calls.append(c[-2:])
+    def poll(self): return 0
+g.subprocess.Popen = P; w = g.GogWatch()
+def look(n=1):
+    for _ in range(n): w.next = 0; w.look()
+    return len(calls)
+log = sys.argv[1] + '/logs/GalaxyUpdater-Normal.log'
+if sys.argv[2] == 'off': assert look(3) == 0; sys.exit()
+assert look(5) == 1 and calls[0] == ['auto', 'now'], calls              # once, not again and again
+w.seen[list(w.folders)[0] + ' again'] = 0; assert look(3) == 2           # an hour later
+text = open(log).read(); open(log, 'w').write(text.replace('-31', '-3')); assert look(5) == 2      # healthy
+os.utime(log, (1, 1)); open(log, 'a').write(text); assert look(5) == 3   # the next stuck update
+os.remove(log); assert look(3) == 3
+w.folders = 5; assert look() == 3                                        # a fault never stops the helper
+"""
+        text = pathlib.Path(d, "logs/GalaxyUpdater-Normal.log").read_text()
+        for arg in ("on", "off"):
+            open(d + "/logs/GalaxyUpdater-Normal.log", "w").write(text); self.go("auto", arg)
+            r = subprocess.run([sys.executable, "-c", code, d, arg], env=self.env, capture_output=True, text=True, timeout=60); self.assertEqual(r.returncode, 0, r.stderr)
     def test_update_waits_for_open_store(self):
         d = self.stuck_gog(); before = self.state(d); p = subprocess.Popen(["sleep", "60"], env=dict(self.env, WINEPREFIX=self.home + "/.local/share/game-store-helper/stores/gog"))
         try: r = self.go("repair"); self.assertEqual(r.returncode, 1); self.assertIn("Close the store and its games completely", r.stdout); self.assertEqual(self.state(d), before)

@@ -10,8 +10,8 @@ It runs with your normal rights. Like every X11 program it *could* read other X1
 - It reads the **picture** only of windows that belong to a listed store and look like a message, or are a sure message window. Look for `get_image` in the source: there is one place, in `picture()`, called only from `check()`.
 - It does not read the keyboard. It asks where the mouse is only when a possible message opens.
 - Pictures stay in memory. They are never saved and never sent.
-- The message helper that runs all the time never goes online. Its only connection is the local one to your desktop (X11).
-- Two commands go online. `setup` downloads the installer you asked for: the addresses are in `RECIPES` at the top of the file, the download is in `download()`. `repair` (and `open gog`) downloads files of GOG Galaxy from `gog.com`, only if its last update got stuck: see `finish_update()` and `get_gog()`. Every file is compared with the SHA-256 in GOG's list, which comes over HTTPS.
+- The message helper that runs all the time never goes online itself. Its only connection is the local one to your desktop (X11).
+- The helper can start two other parts of itself that go online. `setup` downloads the installer you asked for: the addresses are in `RECIPES` at the top of the file, the download is in `download()`. `repair`, `open gog` and the automatic repair download files of GOG Galaxy from `gog.com`, only if its last update got stuck: see `GogWatch`, `repair_gog_now()`, `finish_update()` and `get_gog()`. `game-store-helper auto off` switches the automatic off. Every file is compared with the SHA-256 in GOG's list, which comes over HTTPS.
 
 ## Check it yourself
 

@@ -68,13 +68,19 @@ Some games need a setting of their own. We know one so far:
 
 **Why:** at the end of an update, GOG's updater starts `GalaxyClient.exe /migrateDataFrom=...`. In Wine every program runs as administrator, so the client starts itself again with other rights and ends with exit code -31, in its own log "Privilege de-elevation is needed". The updater takes that for an error (-53), takes back a part of the update and never saves the version in `selfupdate.json`. Seen with GOG Galaxy 2.1.13.83 under GE-Proton 11-19, three times out of three.
 
-**What `repair` does, only if GOG's log shows exactly this error:**
+**What the helper does, only if GOG's log shows exactly this error:**
 
 1. It reads GOG's own file lists (`cfg.gog.com`) for the five parts of GOG Galaxy. The versions must be the ones from the log.
 2. It compares every file with the SHA-256 in the list, and downloads only the ones that differ, from `gog.com`.
 3. When all of them are here and correct, it puts them in place and saves the versions in `selfupdate.json`. If a step fails, everything goes back.
 
-GOG and its games must be closed. `open gog` does the same by itself before it starts GOG. There is no `undo` for it, because the result is the normal new version from GOG. Your games, sign-in and settings are not touched.
+**It happens automatically.** The running helper looks at the time of GOG's update log every five seconds. When an update got stuck, it starts the repair as a program of its own:
+
+1. If a program is open that is neither GOG nor a part of Wine, it takes it for a game, asks you to close it, and waits. It never closes it. It also waits while GOG writes a lot to the disk, for example while it installs a game.
+2. Message "Repairing GOG Galaxy". It closes GOG, does the three steps above, and opens GOG again through Lutris or `open gog`. If GOG was closed, it stays closed.
+3. Message "GOG Galaxy is up to date". After a failure it says why, and tries again after an hour.
+
+Without the automatic: `game-store-helper auto off`. Then `repair gog` does it when you ask, and GOG and its games must be closed. There is no `undo` for it, because the result is the normal new version from GOG. Your games, sign-in and settings are not touched.
 
 ## Old DOS games from GOG: black picture
 
