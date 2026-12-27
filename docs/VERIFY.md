@@ -11,12 +11,12 @@ It runs with your normal rights. Like every X11 program it *could* read other X1
 - It does not read the keyboard. It asks where the mouse is only when a possible message opens.
 - Pictures stay in memory. They are never saved and never sent.
 - The message helper that runs all the time never goes online. Its only connection is the local one to your desktop (X11).
-- Only the command `setup` goes online, to download the installer you asked for. The addresses are in `RECIPES` at the top of the file, and the download is in `download()`.
+- Two commands go online. `setup` downloads the installer you asked for: the addresses are in `RECIPES` at the top of the file, the download is in `download()`. `repair` (and `open gog`) downloads files of GOG Galaxy from `gog.com`, only if its last update got stuck: see `finish_update()` and `get_gog()`. Every file is compared with the SHA-256 in GOG's list, which comes over HTTPS.
 
 ## Check it yourself
 
 ```bash
-grep -nE "socket|https?:|urllib|requests" game-store-helper   # only RECIPES, download() and links in texts
+grep -nE "socket|https?:|urllib|requests" game-store-helper   # only RECIPES, GOG_LISTS, download(), get_gog(), finish_update() and links in texts
 ss -xtunp | grep store-helper                                 # only @/tmp/.X11-unix or nothing else
 strace -f -e trace=network -p "$(pgrep -f 'game-store-helper run')"
 ```
