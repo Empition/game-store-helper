@@ -49,7 +49,7 @@ game-store-helper test
 | Store | State |
 |---|---|
 | Epic Games | ✅ works, tested with a real message ("All files verified") |
-| GOG Galaxy | ❔ prepared for its real message window, tested only with a copy of the fault. Please [tell us](CONTRIBUTING.md) |
+| GOG Galaxy | ✅ works, tested with real messages ("Installation failed", later the finished installation) |
 | Ubisoft Connect | ✅ nothing to repair: its messages are already see-through (checked with GE-Proton 11-19) |
 | EA app, Battle.net, Amazon Games, Rockstar Games, itch, Humble App, Legacy Games, IndieGala, Playnite, Big Fish Games, Wargaming | ❔ prepared, tested only with a copy of the fault. Please [tell us](CONTRIBUTING.md) |
 | Steam for Linux | not needed, it is a real Linux program |
