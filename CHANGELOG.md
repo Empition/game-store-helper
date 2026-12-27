@@ -5,7 +5,7 @@
 First public version.
 
 - `setup` installs Epic Games, GOG Galaxy, Ubisoft Connect, Battle.net, EA app and Amazon Games with tested settings
-- GOG Galaxy: sharp text, and installing games works
+- GOG Galaxy: sharp text, tested with installing and playing a game
 - Old DOS games from GOG: repairs the black picture
 - `check`, `repair` and `undo` for stores in Lutris
 - A warning before too many stores are open at once

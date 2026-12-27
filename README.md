@@ -9,10 +9,10 @@
 ## What you get
 
 - **A new store with one command.** The helper downloads it from the maker's website, sets it up and puts it into your start menu.
-- **Settings that were tested.** For example, GOG Galaxy: sharp text, and installing games works.
+- **Settings that were tested.** For example, GOG Galaxy with sharp text instead of soft text.
 - **A repair for stores you already have in Lutris.** One command, and one command to undo it.
 - **No more black box** around the messages of your stores. The message stays, and you can click it.
-- **Your own files are safe.** It needs no administrator rights and does not change your games.
+- **Your own files are safe.** It needs no administrator rights and does not change your games. One exception: old DOS games from GOG with a black picture get one line changed in their settings file, and you can undo it.
 
 ![Before: a black box covers part of the screen. After: only the small message is visible.](docs/before-after.svg)
 
