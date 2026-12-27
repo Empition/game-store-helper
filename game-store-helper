@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 # Game Store Helper - https://github.com/Empition/game-store-helper
 # Free for everyone, not to be sold. See the file LICENSE.
-"""Removes the black box around pop-up messages of Windows game stores on Linux.
+"""Makes Windows game stores run well on Linux.
 
-Why it happens: a store draws its message in a large see-through window. Wine and Proton lose
+1. It installs a store with settings that were tested, or repairs a store that is already in Lutris:
+   sharp text, working game installations, no needless background programs.
+2. It removes the black box around the pop-up messages of the stores.
+
+Why the black box happens: a store draws its message in a large see-through window. Wine and Proton lose
 the transparency of some of these windows, so the empty part turns black and covers your screen.
 
-What this program does: it makes only that window invisible and draws the same message, without
+What this program does about it: it makes only that window invisible and draws the same message, without
 the black part, in the same place. Clicks still reach the original message.
 """
 import argparse
@@ -14,17 +18,22 @@ import atexit
 import configparser
 import ctypes
 import fcntl
+import glob
 import hashlib
+import io
+import json
 import os
 import re
 import shlex
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import time
+import urllib.request
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 NAME = "game-store-helper"
 HOME = os.path.expanduser("~")
 CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), NAME)
@@ -34,6 +43,9 @@ STATE_DIR = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, 
 AUTOSTART = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"),
                          "autostart", NAME + ".desktop")
 COMMAND = os.path.join(HOME, ".local/bin", NAME)
+STORE_DIR = os.path.join(DATA_DIR, "stores")
+STORE_LIST = os.path.join(CONFIG_DIR, "stores.json")
+MENU_DIR = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local/share"), "applications")
 RUNTIME = os.environ.get("XDG_RUNTIME_DIR") or STATE_DIR
 LOG = os.path.join(STATE_DIR, "log.txt")
 
@@ -61,6 +73,41 @@ STORES = {
 # Background programs of Wine and Proton. They are of no use in the list of "find".
 BACKGROUND = {"explorer.exe", "umu.exe", "steam.exe", "tabtip.exe", "xalia.exe", "conhost.exe", "services.exe",
               "winedevice.exe", "plugplay.exe", "svchost.exe", "rpcss.exe", "start.exe", "wineboot.exe"}
+
+# How to install and start each store. "env" holds the settings that make it work well. Why: docs/STORES.md
+# "exe": where the program is after the installation, the newest kind first. "*" stands for any folder.
+COMMON = {"PROTON_USE_XALIA": "0"}
+RECIPES = {
+    "epic": {
+        "name": "Epic Games", "file": "EpicInstaller.msi", "args": ["/q"],
+        "url": "https://launcher-public-service-prod06.ol.epicgames.com/launcher/api/installer/download/EpicGamesLauncherInstaller.msi",
+        "exe": ["users/steamuser/AppData/Local/Epic Games/Launcher/EpicGamesLauncher.exe",
+                "Program Files*/Epic Games/Launcher/Portal/Binaries/Win64/EpicGamesLauncher.exe"]},
+    "gog": {
+        "name": "GOG Galaxy", "file": "setup_galaxy.exe", "args": ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"],
+        "url": "gog", "exe": ["Program Files*/GOG Galaxy/GalaxyClient.exe"], "start": ["/runWithoutUpdating", "/deelevated"],
+        "parts": ["corefonts", "mfc140"], "env": {"PROTON_NO_NTSYNC": "1", "QSG_RHI_BACKEND": "opengl"}},
+    "ubisoft": {
+        "name": "Ubisoft Connect", "file": "UbisoftConnectInstaller.exe", "args": ["/S"],
+        "url": "https://static3.cdn.ubi.com/orbit/launcher_installer/UbisoftConnectInstaller.exe",
+        "exe": ["Program Files*/Ubisoft/Ubisoft Game Launcher/UbisoftConnect.exe"], "parts": ["corefonts", "d3dcompiler_43"]},
+    "battlenet": {
+        "name": "Battle.net", "file": "Battle.net-Setup.exe",
+        "args": ["--lang=enUS", "--installpath=C:\\Program Files (x86)\\Battle.net"],
+        "url": "https://downloader.battle.net/download/getInstaller?os=win&installer=Battle.net-Setup.exe",
+        "exe": ["Program Files*/Battle.net/Battle.net Launcher.exe"]},
+    "ea": {
+        "name": "EA app", "file": "EAappInstaller.exe", "args": ["/quiet"], "parts": ["corefonts", "d3dcompiler_47"],
+        "url": "https://origin-a.akamaihd.net/EA-Desktop-Client-Download/installer-releases/EAappInstaller.exe",
+        "exe": ["Program Files/Electronic Arts/EA Desktop/*/EA Desktop/EALauncher.exe",
+                "Program Files/Electronic Arts/EA Desktop/EA Desktop/EALauncher.exe"]},
+    "amazon": {
+        "name": "Amazon Games", "file": "AmazonGamesSetup.exe", "args": ["/S"],
+        "url": "https://download.amazongames.com/AmazonGamesSetup.exe",
+        "exe": ["users/steamuser/AppData/Local/Amazon Games/App/Amazon Games.exe"]},
+}
+CONNECTIONS = 256    # so many windows connections an X11 desktop allows, all programs together
+CROWDED = 170        # above this one more store can be too much
 
 BLACK = 8            # colour values up to this count as black (0 to 255)
 GAP = 24             # that many empty lines separate two messages
@@ -781,7 +828,7 @@ def cmd_install(a):
     os.makedirs(os.path.dirname(AUTOSTART), exist_ok=True)
     with open(AUTOSTART, "w", encoding="utf-8") as f:
         f.write("[Desktop Entry]\nType=Application\nName=Game Store Helper\n"
-                "Comment=Removes the black box around messages of game stores\n"
+                "Comment=Shows messages of game stores without a black box\n"
                 f"Exec={desktop_quote(target)} run\n"
                 "Icon=preferences-desktop-notification\nTerminal=false\n")
     ok = start()
@@ -816,8 +863,517 @@ def cmd_uninstall(_):
     say("Removed." + (f" Your own settings are still in {CONFIG}" if os.path.exists(CONFIG) else ""))
 
 
+# ------------------------------------------------------------------ stores: install, start, repair
+def find_store(text):
+    """Accepts gog, "GOG Galaxy", battle.net and so on."""
+    plain = re.sub(r"[^a-z0-9]", "", text.lower())
+    for key, r in RECIPES.items():
+        if plain and plain in (key, re.sub(r"[^a-z0-9]", "", r["name"].lower())):
+            return key
+    for key, r in RECIPES.items():
+        if len(plain) >= 2 and re.sub(r"[^a-z0-9]", "", r["name"].lower()).startswith(plain):
+            return key
+    sys.exit(f"I do not know the store \"{text}\". I know: " + ", ".join(RECIPES))
+
+
+def read_store_list():
+    try:
+        with open(STORE_LIST, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_store_list(data):
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    with open(STORE_LIST + ".new", "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+    os.replace(STORE_LIST + ".new", STORE_LIST)
+
+
+def find_umu():
+    """umu-run starts Proton outside Steam. Lutris brings its own copy."""
+    found = shutil.which("umu-run")
+    if found:
+        return found
+    for base in lutris_folders():
+        path = os.path.join(base, "runtime/umu/umu-run")
+        if os.access(path, os.X_OK):
+            return path
+    return None
+
+
+def need_umu():
+    umu = find_umu()
+    if umu:
+        return umu
+    if shutil.which("dnf"):
+        how = "sudo dnf install umu-launcher"
+    elif shutil.which("pacman"):
+        how = "sudo pacman -S umu-launcher"
+    else:
+        how = "Download umu-launcher for your system: https://github.com/Open-Wine-Components/umu-launcher/releases"
+    sys.exit("The program umu-launcher is missing. It runs the Windows stores. Get it like this, then try again:\n\n  " + how + "\n")
+
+
+def newest_proton():
+    """The newest GE-Proton on this PC. Without one, umu-launcher downloads it by itself."""
+    best = ((), "GE-Proton")
+    for base in (os.path.join(HOME, ".local/share/Steam/compatibilitytools.d"), os.path.join(HOME, ".steam/root/compatibilitytools.d")):
+        for path in glob.glob(os.path.join(base, "GE-Proton*")):
+            m = re.fullmatch(r"GE-Proton(\d+)-(\d+)(-x86_64)?", os.path.basename(path))
+            if m and os.path.exists(os.path.join(path, "proton")):
+                best = max(best, ((int(m.group(1)), int(m.group(2))), path))
+    return best[1]
+
+
+def store_env(key, prefix, proton):
+    env = dict(os.environ, GAMEID="umu-default", STORE="none", WINEPREFIX=prefix, PROTONPATH=proton)
+    env.setdefault("WINEDEBUG", "-all")
+    env.update(COMMON)
+    env.update(RECIPES[key].get("env", {}))
+    return env
+
+
+def store_program(key, prefix):
+    for pattern in RECIPES[key]["exe"]:
+        base = glob.escape(os.path.join(prefix, "drive_c"))
+        found = sorted(glob.glob(os.path.join(base, pattern)), key=lambda p: os.path.getmtime(p))
+        if found:
+            return found[-1]
+    return None
+
+
+def prefix_processes(prefix):
+    """All processes of one store: {process number: Windows program name}."""
+    want, found = os.path.realpath(prefix), {}
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        if int(pid) == os.getpid():
+            continue
+        try:
+            with open(f"/proc/{pid}/environ", "rb") as f:
+                m = re.search(rb"(?:^|\0)WINEPREFIX=([^\0]*)", f.read())
+            if m and os.path.realpath(os.fsdecode(m.group(1)).removesuffix("/pfx")) == want:
+                found[int(pid)] = windows_program(pid)
+        except (OSError, ValueError):
+            continue
+    return found
+
+
+def close_prefix(prefix):
+    """Ends all programs of one store. First politely, then for certain."""
+    for sig, wait in ((signal.SIGTERM, 4), (signal.SIGKILL, 3)):
+        for pid in prefix_processes(prefix):
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                pass
+        end = time.monotonic() + wait
+        while time.monotonic() < end:
+            if not prefix_processes(prefix):
+                return
+            time.sleep(0.3)
+
+
+def connections():
+    """How many of the 256 connections of the desktop are used, or None."""
+    try:
+        from Xlib import display
+        d = display.Display()
+        n = len(d.res_query_clients().clients)
+        d.close()
+        return n
+    except Exception:
+        return None
+
+
+def notice(title, text):
+    say(title + ". " + text)
+    if shutil.which("notify-send"):
+        subprocess.run(["notify-send", "-a", "Game Store Helper", "-i", "applications-games", title, text], check=False)
+
+
+def download(key, folder):
+    r = RECIPES[key]
+    url, md5 = r["url"], None
+    ask = lambda u: urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"}), timeout=60)
+    if url == "gog":                                           # GOG tells the newest version and its checksum
+        with ask("https://remote-config.gog.com/components/webinstaller?component_version=2.0.0") as f:
+            info = json.load(f)["content"]["windows"]
+        url, md5 = info["downloadLink"], info["installerMd5"].lower()
+    os.makedirs(folder, exist_ok=True)
+    target = os.path.join(folder, r["file"])
+    check, done, shown = hashlib.md5(usedforsecurity=False), 0, -1
+    with ask(url) as f, open(target + ".part", "wb") as out:
+        size = int(f.headers.get("Content-Length") or 0)
+        while True:
+            block = f.read(1 << 20)
+            if not block:
+                break
+            out.write(block)
+            check.update(block)
+            done += len(block)
+            percent = done * 100 // size if size else 0
+            if size and sys.stdout.isatty() and percent != shown:
+                shown = percent
+                print(f"\r  {percent} % of {size / 1e6:.0f} MB ", end="", flush=True)
+    if shown >= 0:
+        print()
+    with open(target + ".part", "rb") as f:
+        head = f.read(8)
+    if (size and done != size) or not (head[:2] == b"MZ" or head == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1") or (
+            md5 and check.hexdigest() != md5):
+        os.remove(target + ".part")
+        sys.exit("The download is damaged. Please try again.")
+    os.replace(target + ".part", target)
+    return target
+
+
+def set_games_folder(key, prefix):
+    """Tells the store to put games into drive G:. Only before it is used for the first time."""
+    c = os.path.join(prefix, "drive_c")
+    user = os.path.join(c, "users/steamuser/AppData")
+    try:
+        if key == "gog":
+            path = os.path.join(c, "ProgramData/GOG.com/Galaxy/config.json")
+            data = {}
+            if os.path.exists(path):
+                with open(path, encoding="utf-8") as f:
+                    data = json.load(f)
+            data["libraryPath"] = "G:\\"
+        elif key == "battlenet":
+            path = os.path.join(user, "Roaming/Battle.net/Battle.net.config")
+            data = {}
+            if os.path.exists(path):
+                with open(path, encoding="utf-8") as f:
+                    data = json.load(f)
+            data.setdefault("Client", {}).setdefault("Install", {})["DefaultInstallPath"] = "G:/"
+        elif key == "ubisoft":
+            path = os.path.join(user, "Local/Ubisoft Game Launcher/settings.yaml")
+            if os.path.exists(path):
+                return False
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("misc:\n  game_installation_path: G:/\n")
+            return True
+        else:
+            return False
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=4)
+        return True
+    except (OSError, ValueError, AttributeError, TypeError) as e:
+        log("games folder not set for", key, "-", e)
+        return False
+
+
+def program_icon(exe, target):
+    """Copies the largest picture of the program's own icon."""
+    from PIL import Image
+    with open(exe, "rb") as f:
+        d = f.read()
+    u = lambda kind, at: struct.unpack_from("<" + kind, d, at)
+    pe = u("I", 60)[0]
+    count, optional = u("H", pe + 6)[0], u("H", pe + 20)[0]
+    folders = pe + 24 + (112 if u("H", pe + 24)[0] == 0x20b else 96)
+    sections = [u("IIII", pe + 24 + optional + 40 * i + 8) for i in range(count)]
+
+    def where(address):
+        for vs, va, rs, ro in sections:
+            if va <= address < va + max(vs, rs):
+                return address - va + ro
+        raise ValueError("no such address")
+    base = where(u("I", folders + 16)[0])
+
+    def entries(at):
+        a, b = u("HH", base + at + 12)
+        return [u("II", base + at + 16 + 8 * i) for i in range(a + b)]
+
+    def leaf(at):
+        while at & 0x80000000:
+            at = entries(at & 0x7fffffff)[0][1]
+        address, size = u("II", base + at)
+        return d[where(address):where(address) + size]
+    kinds = dict(entries(0))
+    icons = dict(entries(kinds[3] & 0x7fffffff))
+    group = leaf(entries(kinds[14] & 0x7fffffff)[0][1])
+    best = None
+    for i in range(struct.unpack_from("<H", group, 4)[0]):
+        e = group[6 + 14 * i:20 + 14 * i]
+        data = struct.pack("<HHH", 0, 1, 1) + e[:12] + struct.pack("<I", 22) + leaf(icons[struct.unpack_from("<H", e, 12)[0]])
+        image = Image.open(io.BytesIO(data)).convert("RGBA")
+        if best is None or image.width > best.width:
+            best = image
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    best.save(target)
+
+
+def menu_entry(key, prefix):
+    icon = os.path.join(STORE_DIR, "icons", key + ".png")
+    try:
+        program_icon(store_program(key, prefix), icon)
+    except Exception as e:                                     # an icon is nice to have, nothing more
+        log("no icon for", key, "-", e)
+        icon = "applications-games"
+    os.makedirs(MENU_DIR, exist_ok=True)
+    command = os.path.realpath(COMMAND) if os.path.exists(COMMAND) else os.path.realpath(__file__)
+    path = os.path.join(MENU_DIR, f"{NAME}-{key}.desktop")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(f"[Desktop Entry]\nType=Application\nName={RECIPES[key]['name']}\nComment=Started by Game Store Helper\n"
+                f"Exec={desktop_quote(command)} open {key}\nIcon={icon}\nCategories=Game;\nTerminal=false\n")
+    return path
+
+
+def cmd_setup(a):
+    need_parts()
+    if not a.store:
+        say("Which store?\n")
+        keys = list(RECIPES)
+        for i, k in enumerate(keys, 1):
+            say(f"  {i}  {RECIPES[k]['name']}")
+        try:
+            answer = input("\nType the number and press Enter: ").strip()
+        except EOFError:
+            answer = ""
+        if not answer.isdigit() or not 1 <= int(answer) <= len(keys):
+            sys.exit("Nothing was installed.")
+        a.store = keys[int(answer) - 1]
+    key = find_store(a.store)
+    r = RECIPES[key]
+    umu = need_umu()
+    known = read_store_list()
+    if key in known and store_program(key, known[key].get("prefix", "")):
+        sys.exit(f"{r['name']} is already set up. Start it from the start menu, or with: {NAME} open {key}")
+    base = os.path.abspath(os.path.expanduser(a.to)) if a.to else STORE_DIR
+    prefix = os.path.join(base, key)
+    games = os.path.abspath(os.path.expanduser(a.games)) if a.games else os.path.join(HOME, "Games", r["name"])
+    if os.path.isdir(prefix) and os.listdir(prefix) and not os.path.exists(os.path.join(prefix, ".game-store-helper")):
+        sys.exit(f"The folder {prefix} is not empty. Please choose another one with --to")
+    os.makedirs(prefix, exist_ok=True)
+    os.makedirs(games, exist_ok=True)
+    if shutil.disk_usage(prefix).free < 6e9:
+        sys.exit("There is not enough space. A store needs about 6 GB free, without games.")
+    used = connections()
+    if used and used > CROWDED:
+        sys.exit(f"Too many programs are open ({used} of {CONNECTIONS} connections are used). Please close the other stores, then try again.")
+    open(os.path.join(prefix, ".game-store-helper"), "w").close()
+    proton = os.path.abspath(os.path.expanduser(a.proton)) if a.proton else newest_proton()
+    env = store_env(key, prefix, proton)
+    os.makedirs(STATE_DIR, exist_ok=True)
+    report = os.path.join(STATE_DIR, f"setup-{key}.txt")
+    say(f"Setting up {r['name']}. This takes about 5 minutes. A window may open and close by itself: please do not touch it.")
+    with open(report, "w", encoding="utf-8") as out:
+        def run(*command, minutes=10):
+            out.write("\n$ " + " ".join(command) + "\n")
+            out.flush()
+            try:
+                return subprocess.run([umu, *command], env=env, stdout=out, stderr=out, stdin=subprocess.DEVNULL, timeout=minutes * 60).returncode
+            except subprocess.TimeoutExpired:
+                close_prefix(prefix)
+                return 1
+        say("1/4  Downloading the installer from the maker's website ...")
+        try:
+            installer = download(key, os.path.join(STORE_DIR, "installers"))
+        except OSError as e:
+            sys.exit(f"The download did not work: {e}")
+        say("2/4  Preparing Windows ..." + ("" if os.path.isdir(proton) else " (the first time this downloads about 1 GB)"))
+        run("wineboot", "-u")
+        if not os.path.isdir(os.path.join(prefix, "drive_c/windows")):
+            sys.exit("Windows could not be prepared. The reason is in " + report)
+        drive = os.path.join(prefix, "dosdevices/g:")
+        if os.path.lexists(drive):
+            os.remove(drive)
+        os.symlink(games, drive)
+        say("3/4  Installing fonts and small parts ...")
+        run("winetricks", "-q", *r.get("parts", ["corefonts"]))
+        say(f"4/4  Installing {r['name']} ...")
+        command = ["msiexec", "/i", installer, *r["args"]] if installer.endswith(".msi") else [installer, *r["args"]]
+        out.write("\n$ " + " ".join(command) + "\n")
+        out.flush()
+        p = subprocess.Popen([umu, *command], env=env, stdout=out, stderr=out, stdin=subprocess.DEVNULL, start_new_session=True)
+        # Some installers never end, because they start the store. So we also look whether the store is there and complete.
+        end, size, still = time.monotonic() + 15 * 60, -1, 0
+        while time.monotonic() < end and p.poll() is None:
+            time.sleep(2)
+            exe = store_program(key, prefix)
+            busy = any(n in (r["file"].lower(), "msiexec.exe") for n in prefix_processes(prefix).values())
+            now = tree_size(os.path.dirname(exe)) if exe else -1
+            still = still + 1 if exe and now == size else 0
+            size = now
+            if still >= (60 if busy else 12):
+                break
+        time.sleep(1)
+        close_prefix(prefix)
+        try:
+            p.wait(10)
+        except subprocess.TimeoutExpired:
+            p.kill()
+    if not store_program(key, prefix):
+        sys.exit(f"{r['name']} was not installed. The reason is in {report}\nTry it once more: {NAME} setup {key}")
+    placed = set_games_folder(key, prefix)
+    known[key] = {"prefix": prefix, "games": games, "proton": proton}
+    write_store_list(known)
+    menu_entry(key, prefix)
+    log("store set up:", r["name"], "in", prefix)
+    say(f"\nDone. {r['name']} is in your start menu.")
+    say(f"Your games go to: {games}")
+    if not placed:
+        say("When you install your first game, choose drive G: as the place.")
+
+
+def tree_size(folder):
+    total = 0
+    for base, _, files in os.walk(folder):
+        for name in files:
+            try:
+                total += os.lstat(os.path.join(base, name)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def cmd_open(a):
+    key = find_store(a.store)
+    r = RECIPES[key]
+    entry = read_store_list().get(key)
+    if not entry:
+        sys.exit(f"{r['name']} is not set up yet. Do it with: {NAME} setup {key}")
+    exe = store_program(key, entry["prefix"])
+    if not exe:
+        notice(f"{r['name']} was not found", f"Set it up again with: {NAME} setup {key}")
+        sys.exit(1)
+    programs = STORES[r["name"]]["programs"] + [os.path.basename(exe).lower()]
+    if any(n in programs for n in prefix_processes(entry["prefix"]).values()):
+        notice(f"{r['name']} is already open", "Look for its icon beside the clock.")
+        return
+    used = connections()
+    if used and used > CROWDED:
+        notice("Many programs are open", f"{used} of {CONNECTIONS} connections are used. Close a store you do not need, or one of them may turn black.")
+    proton = entry.get("proton") or "GE-Proton"
+    if proton != "GE-Proton" and not os.path.isdir(proton):
+        proton = newest_proton()
+    env = store_env(key, entry["prefix"], proton)
+    os.execvpe(need_umu(), [need_umu(), exe, *r.get("start", [])], env)
+
+
+# -- stores that are in Lutris
+def lutris_folders():
+    data = os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local/share")
+    return [p for p in (os.path.join(data, "lutris"), os.path.join(HOME, ".var/app/net.lutris.Lutris/data/lutris")) if os.path.isdir(p)]
+
+
+def lutris_stores():
+    """[(store key, file, settings)] of all stores in Lutris."""
+    try:
+        import yaml
+    except ImportError:
+        return []
+    names = {}
+    for key, r in RECIPES.items():
+        for program in STORES[r["name"]]["programs"] + [os.path.basename(e).lower() for e in r["exe"]]:
+            names[program] = key
+    found = []
+    for base in lutris_folders():
+        for path in sorted(glob.glob(os.path.join(glob.escape(base), "games", "*.yml"))):
+            try:
+                with open(path, encoding="utf-8") as f:
+                    data = yaml.safe_load(f)
+                exe = str(data["game"]["exe"])
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError):
+                continue
+            key = names.get(os.path.basename(exe).lower())
+            if key:
+                found.append((key, path, data))
+    return found
+
+
+def missing_settings(key, data):
+    """Settings from our list that this Lutris entry does not have. A different value of the user is respected."""
+    system = data.get("system") if isinstance(data.get("system"), dict) else {}
+    env = system.get("env") if isinstance(system.get("env"), dict) else {}
+    want = {**COMMON, **RECIPES[key].get("env", {})}
+    return {k: v for k, v in want.items() if k not in env}
+
+
+def cmd_check(_):
+    parts = missing_parts()
+    umu = find_umu()
+    proton = newest_proton()
+    used = None if parts else connections()
+    say("YOUR SYSTEM")
+    say("  Python parts:        ", install_hint(parts) if parts else "ok")
+    say("  umu-launcher:        ", "ok" if umu else "missing (needed for: setup)")
+    say("  Proton:              ", os.path.basename(proton) if os.path.isdir(proton) else "none yet, it is downloaded when needed")
+    say("  Message helper:      ", "running" if running() else f"not running ({NAME} start)")
+    if used:
+        say("  Desktop connections: ", f"{used} of {CONNECTIONS}" + (" - close a store before you open another one" if used > CROWDED else ""))
+    rows = []
+    for key, entry in read_store_list().items():
+        if key in RECIPES:
+            ok = store_program(key, entry.get("prefix", ""))
+            rows.append((RECIPES[key]["name"], "Game Store Helper", "ok" if ok else f"not found ({NAME} setup {key})"))
+    for key, path, data in lutris_stores():
+        lack = missing_settings(key, data)
+        rows.append((str(data.get("name") or RECIPES[key]["name"]), "Lutris", "ok" if not lack else "can be better: " + ", ".join(sorted(lack))))
+    say("\nYOUR STORES")
+    if not rows:
+        say(f"  none found. Install one with: {NAME} setup")
+    for name, place, state in rows:
+        say(f"  {name:26} {place:20} {state}")
+    if any("can be better" in x[2] for x in rows):
+        say(f"\nRepair them with: {NAME} repair   (you can undo it)")
+
+
+def cmd_repair(a):
+    try:
+        import yaml
+    except ImportError:
+        sys.exit("The Python part 'yaml' is missing (package python3-pyyaml or python3-yaml).")
+    only = find_store(a.store) if a.store else None
+    count = 0
+    for key, path, data in lutris_stores():
+        lack = missing_settings(key, data)
+        if (only and key != only) or not lack:
+            continue
+        folder = os.path.join(CONFIG_DIR, "before-repair")
+        os.makedirs(folder, exist_ok=True)
+        copy = os.path.join(folder, os.path.basename(path))
+        if not os.path.exists(copy):                           # keep the very first state
+            shutil.copy2(path, copy)
+            with open(copy + ".place", "w", encoding="utf-8") as f:
+                f.write(path)
+        if not isinstance(data.get("system"), dict):
+            data["system"] = {}
+        if not isinstance(data["system"].get("env"), dict):
+            data["system"]["env"] = {}
+        data["system"]["env"].update(lack)
+        with open(path + ".new", "w", encoding="utf-8") as f:
+            yaml.safe_dump(data, f, default_flow_style=False, allow_unicode=True)
+        os.replace(path + ".new", path)
+        count += 1
+        say(f"{data.get('name') or RECIPES[key]['name']}: repaired ({', '.join(sorted(lack))})")
+    say("Close the store and open it again to see the change. Undo: " + NAME + " undo" if count else "Nothing to repair.")
+
+
+def cmd_undo(_):
+    folder = os.path.join(CONFIG_DIR, "before-repair")
+    count = 0
+    for place in sorted(glob.glob(os.path.join(glob.escape(folder), "*.place"))):
+        copy = place[:-len(".place")]
+        with open(place, encoding="utf-8") as f:
+            path = f.read().strip()
+        if os.path.exists(copy) and os.path.isdir(os.path.dirname(path)):
+            shutil.copy2(copy, path)
+            os.remove(copy)
+            os.remove(place)
+            count += 1
+            say("Restored:", os.path.basename(path))
+    say("Done." if count else "There is nothing to undo.")
+
+
 def main():
-    p = argparse.ArgumentParser(prog=NAME, description="Removes the black box around messages of Windows game stores on Linux.")
+    p = argparse.ArgumentParser(prog=NAME, description="Makes Windows game stores run well on Linux.")
     p.add_argument("--version", action="version", version=VERSION)
     sub = p.add_subparsers(dest="command", metavar="COMMAND")
     c = sub.add_parser("install", help="install it, and start it now and at every sign-in")
@@ -828,6 +1384,20 @@ def main():
                            ("find", cmd_find, "list open Windows programs, to add a store"),
                            ("run", cmd_run, "run it in this terminal")):
         sub.add_parser(name, help=text).set_defaults(do=do)
+    c = sub.add_parser("setup", help="install a store with tested settings")
+    c.add_argument("store", nargs="?", help=", ".join(RECIPES))
+    c.add_argument("--games", metavar="FOLDER", help="where your games go (default: Games in your home folder)")
+    c.add_argument("--to", metavar="FOLDER", help="where the store itself goes")
+    c.add_argument("--proton", metavar="FOLDER", help="a certain Proton version (default: the newest GE-Proton)")
+    c.set_defaults(do=cmd_setup)
+    c = sub.add_parser("open", help="open a store that was installed with setup")
+    c.add_argument("store")
+    c.set_defaults(do=cmd_open)
+    c = sub.add_parser("repair", help="give stores in Lutris the tested settings")
+    c.add_argument("store", nargs="?")
+    c.set_defaults(do=cmd_repair)
+    sub.add_parser("check", help="look at your system and your stores").set_defaults(do=cmd_check)
+    sub.add_parser("undo", help="take back what repair changed").set_defaults(do=cmd_undo)
     c = sub.add_parser("test", help="show a test message")
     c.add_argument("--seconds", type=int, default=20)
     c.set_defaults(do=cmd_test)
@@ -839,7 +1409,7 @@ def main():
     if not a.command:
         p.print_help()
         return
-    if os.geteuid() == 0 and a.command in ("install", "run", "start") and not os.environ.get("GSH_ALLOW_ROOT"):
+    if os.geteuid() == 0 and a.command in ("install", "run", "start", "setup", "open") and not os.environ.get("GSH_ALLOW_ROOT"):
         sys.exit("Please run it as your normal user, without sudo.")
     a.do(a)
 
