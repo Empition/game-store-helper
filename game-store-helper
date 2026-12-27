@@ -1558,8 +1558,9 @@ def cmd_check(_):
     dark = [] if parts else dark_dos_games()
     for path in dark:
         say(f"  {os.path.basename(os.path.dirname(path)):26} {'game':20} can be better: black picture")
-    if dark or stuck or any("can be better" in x[2] for x in rows):
-        say(f"\nRepair them with: {NAME} repair   (you can undo it)")
+    undo = dark or any("can be better" in x[2] for x in rows)
+    if undo or stuck:
+        say(f"\nRepair them with: {NAME} repair" + ("   (you can undo it)" if undo else ""))
 
 
 def cmd_repair(a):
