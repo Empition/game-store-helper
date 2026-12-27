@@ -1,4 +1,6 @@
-# How it works
+# How it works: the messages
+
+This page is about the black box around messages. For installing and repairing stores see [Stores and settings](STORES.md).
 
 ![Overview](how-it-works.svg)
 

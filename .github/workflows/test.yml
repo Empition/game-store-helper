@@ -8,7 +8,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y python3-xlib python3-pil pyflakes3 shellcheck xvfb dbus-daemon openbox picom xfwm4 mutter
+      - run: sudo apt-get update && sudo apt-get install -y python3-xlib python3-pil python3-yaml pyflakes3 shellcheck xvfb dbus-daemon openbox picom xfwm4 mutter
       - run: pyflakes3 game-store-helper tests/*.py && shellcheck tests/desktops.sh
       - run: /usr/bin/python3 tests/test_basic.py
+      - run: /usr/bin/python3 tests/test_stores.py
       - run: PYTHON=/usr/bin/python3 tests/desktops.sh

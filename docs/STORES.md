@@ -1,0 +1,65 @@
+# Stores and settings
+
+Everything here was seen on one PC: Nobara 44, KDE Plasma 6.8 on Wayland, NVIDIA RTX 3080, GE-Proton 11-19, December 2026. Stores change often. Please [tell us](../CONTRIBUTING.md) if something is different for you.
+
+## The settings
+
+| Store | Setting | What was wrong | How sure |
+|---|---|---|---|
+| all | `PROTON_USE_XALIA=0` | GE-Proton starts Xalia, a helper to control windows with a gamepad. It takes connections to the desktop, and you do not need it with a mouse. Take it out again if you use a gamepad in the store | measured, see below |
+| GOG Galaxy | `QSG_RHI_BACKEND=opengl` | Letters and edges were off by one pixel, so everything looked soft. Qt draws through Direct3D 11 by default | compared enlarged pictures: Direct3D 11 and software drawing are soft, OpenGL is sharp |
+| GOG Galaxy | `PROTON_NO_NTSYNC=1` | "Installation failed". The log says `Failed to open the file ... while attempting to hash it` and `Hash mismatch count exceeded`, although the data on the disk were correct | Not proven. On one PC, one installation failed without this setting and worked with it. In a second, fresh copy an installation without it worked, too. It is kept as a precaution |
+| GOG Galaxy | parts `mfc140`, `corefonts` | needed by the program | used from the start, not tested without |
+| Epic Games | GE-Proton 11-19 or newer | with GE-Proton 11-7 the new launcher did not show the library | seen |
+| Ubisoft Connect | parts `corefonts`, `d3dcompiler_43` | | used from the start, not tested without |
+| EA app | parts `corefonts`, `d3dcompiler_47` | | used from the start, not tested without |
+
+Install only **one store at a time**. With several stores open, an installation of the EA app failed and Epic turned black, because the 256 connections of X11 were used up. `setup` therefore refuses to start above 170 connections, and `open` warns you.
+
+## What the stores need
+
+Measured for 20 seconds, 50 seconds after the start, window open and nobody touching it. Processor: Ryzen 7 5800X, 100 % = one of 16 threads. Memory as PSS.
+
+@LOAD@
+
+We have no comparison with Windows on the same PC, so we do not claim one.
+
+## What setup does
+
+1. Checks free space, open connections and that the folder is empty.
+2. Downloads the installer over HTTPS from the maker: `epicgames.com`, `gog.com`, `ubi.com`, `battle.net`, `akamaihd.net` (EA's download server) or `amazongames.com`. The size and the kind of file are checked, for GOG also the checksum that GOG publishes.
+3. Creates a prefix of its own with `umu-run`, using the newest GE-Proton on your PC. If you have none, umu-launcher downloads it.
+4. Links drive `G:` to your games folder.
+5. Installs fonts and parts with winetricks, then the store, without questions.
+6. Tells GOG, Ubisoft and Battle.net to use drive `G:`. In the others you choose it when you install a game.
+7. Adds an entry to your start menu, with the icon of the store.
+
+The makers' terms of use apply. You accept them when you sign in.
+
+## Files
+
+| Place | What |
+|---|---|
+| `~/.local/share/game-store-helper/stores/NAME/` | the store with its own Windows folder |
+| `~/.local/share/game-store-helper/stores/installers/` | the downloaded installers. You can delete them |
+| `~/Games/NAME/` | your games |
+| `~/.local/share/applications/game-store-helper-NAME.desktop` | start menu entry |
+| `~/.config/game-store-helper/stores.json` | where your stores are |
+| `~/.config/game-store-helper/before-repair/` | the Lutris files as they were before `repair` |
+| `~/.local/state/game-store-helper/setup-NAME.txt` | report of the installation |
+
+## Games
+
+Some games need a setting of their own. We know one so far:
+
+- **Red Dead Redemption 2 (Epic), endless loading in Red Dead Online:** run the installer `VulkanRT-....exe` from the game folder once in the store's prefix, and set the DLL override `vulkan-1` to `native, builtin`.
+
+## Old DOS games from GOG: black picture
+
+Many classics on GOG run in DOSBox and are set to `output=overlay`. In our test the game ran, but its picture stayed black. With `output=opengl` the picture was there.
+
+- `game-store-helper check` lists these games.
+- `game-store-helper repair` changes only this one line. The original file is kept, and `game-store-helper undo` puts it back.
+- `game-store-helper open gog` does the same for newly installed games.
+
+Tested with one game: Dragons of Flame.

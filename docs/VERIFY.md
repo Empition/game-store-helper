@@ -10,12 +10,13 @@ It runs with your normal rights. Like every X11 program it *could* read other X1
 - It reads the **picture** only of windows that belong to a listed store and look like a message, or are a sure message window. Look for `get_image` in the source: there is one place, in `picture()`, called only from `check()`.
 - It does not read the keyboard. It asks where the mouse is only when a possible message opens.
 - Pictures stay in memory. They are never saved and never sent.
-- It contains no network code. The only connection is the local one to your desktop (X11).
+- The message helper that runs all the time never goes online. Its only connection is the local one to your desktop (X11).
+- Only the command `setup` goes online, to download the installer you asked for. The addresses are in `RECIPES` at the top of the file, and the download is in `download()`.
 
 ## Check it yourself
 
 ```bash
-grep -nE "socket|http|urllib|requests" game-store-helper      # nothing
+grep -nE "socket|https?:|urllib|requests" game-store-helper   # only RECIPES, download() and links in texts
 ss -xtunp | grep store-helper                                 # only @/tmp/.X11-unix or nothing else
 strace -f -e trace=network -p "$(pgrep -f 'game-store-helper run')"
 ```
@@ -24,9 +25,12 @@ strace -f -e trace=network -p "$(pgrep -f 'game-store-helper run')"
 
 ```bash
 python3 tests/test_basic.py          # picture part, settings, install and uninstall in a test folder
+python3 tests/test_stores.py         # setup, open, check, repair and undo with a pretend umu-run
 tests/desktops.sh                    # simulated stores on every installed X11 desktop, inside a virtual screen
 ```
 
 `tests/desktops.sh` needs Xvfb and `dbus-run-session`, and at least one of openbox with picom, xfwm4, kwin_x11 or mutter. The tests cover: one and two messages, black inside a message, clicks on and beside it, moving, resizing, closing, a stuck empty box, stopping, and that main windows, menus, games and other programs stay untouched.
+
+`tests/endurance.py` opens and closes hundreds of messages inside a test desktop and watches the memory.
 
 `tests/popup.c` is a small real Windows program with the same fault. Build it with MinGW as `EADesktop.exe`, `GOG Galaxy Notifications Renderer.exe` and `Witcher3.exe` in one folder, then run `python3 tests/wine_check.py FOLDER` inside a test desktop.

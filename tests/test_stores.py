@@ -57,6 +57,14 @@ class Stores(unittest.TestCase):
         p = self.lutris(); self.assertIn("can be better: PROTON_NO_NTSYNC, PROTON_USE_XALIA", self.go("check").stdout); r = self.go("repair"); self.assertIn("Meine GOG ăî: repaired", r.stdout, r.stderr)
         t = open(p).read(); self.assertIn("QSG_RHI_BACKEND: vulkan", t, "a choice of the user stays"); self.assertIn("PROTON_NO_NTSYNC: '1'", t); self.assertIn("ăî", t); self.assertIn("Nothing to repair", self.go("repair").stdout); self.assertRegex(self.go("check").stdout, "Lutris +ok")
         self.assertIn("Restored", self.go("undo").stdout); self.assertEqual(open(p).read(), YML); self.assertIn("nothing to undo", self.go("undo").stdout)
+    def test_dos_games(self):
+        self.assertEqual(self.go("setup", "gog").returncode, 0); g = self.home + "/Games/GOG Galaxy"
+        def make(name, text, dosbox=True):
+            os.makedirs(f"{g}/{name}/DOSBOX" if dosbox else f"{g}/{name}"); p = f"{g}/{name}/x.conf"; open(p, "wb").write(text); return p
+        a = make("Old [1]", b"[sdl]\r\nfullscreen=true\r\noutput=overlay\r\n"); b = make("Fine", b"output=surface\n"); c = make("No dosbox", b"output=overlay\n", False)
+        self.assertIn("black picture", self.go("check").stdout); self.assertIn("Old [1]: repaired", self.go("repair").stdout); self.assertEqual(open(a, "rb").read(), b"[sdl]\r\nfullscreen=true\r\noutput=opengl\r\n")
+        self.assertEqual((open(b, "rb").read(), open(c, "rb").read()), (b"output=surface\n", b"output=overlay\n")); self.go("undo"); self.assertIn(b"overlay", open(a, "rb").read())
+        self.go("open", "gog"); self.assertIn(b"opengl", open(a, "rb").read(), "opening GOG repairs new games, too")
     def test_broken_lutris_files(self):
         for t in ("", "a: [", "game: 3", "game:\n  exe:\n", "- 1", "game:\n  exe: /x/GalaxyClient.exe\nsystem: null\n"): self.lutris(t); r = self.go("check"); self.assertEqual(r.returncode, 0, r.stderr); r = self.go("repair"); self.assertEqual(r.returncode, 0, r.stderr); self.go("undo")
 if __name__ == "__main__": unittest.main()

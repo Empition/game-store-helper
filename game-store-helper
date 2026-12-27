@@ -1051,11 +1051,20 @@ def set_games_folder(key, prefix):
             data.setdefault("Client", {}).setdefault("Install", {})["DefaultInstallPath"] = "G:/"
         elif key == "ubisoft":
             path = os.path.join(user, "Local/Ubisoft Game Launcher/settings.yaml")
+            text = ""
             if os.path.exists(path):
-                return False
+                with open(path, encoding="utf-8") as f:
+                    text = f.read()
+            line = "  game_installation_path: G:/"
+            if re.search(r"(?m)^  game_installation_path:.*$", text):
+                text = re.sub(r"(?m)^  game_installation_path:.*$", line, text)
+            elif re.search(r"(?m)^misc:[ \t]*$", text):
+                text = re.sub(r"(?m)^misc:[ \t]*$", "misc:\n" + line, text, count=1)
+            else:
+                text = text.rstrip("\n") + ("\n" if text.strip() else "") + "misc:\n" + line + "\n"
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "w", encoding="utf-8") as f:
-                f.write("misc:\n  game_installation_path: G:/\n")
+                f.write(text)
             return True
         else:
             return False
@@ -1254,6 +1263,9 @@ def cmd_open(a):
     if proton != "GE-Proton" and not os.path.isdir(proton):
         proton = newest_proton()
     env = store_env(key, entry["prefix"], proton)
+    if key == "gog":
+        for name in repair_dos_games():
+            log("old DOS game repaired:", name)
     os.execvpe(need_umu(), [need_umu(), exe, *r.get("start", [])], env)
 
 
@@ -1296,6 +1308,61 @@ def missing_settings(key, data):
     return {k: v for k, v in want.items() if k not in env}
 
 
+def save_original(path):
+    """Keeps a copy of a file before the first change, for the command undo."""
+    folder = os.path.join(CONFIG_DIR, "before-repair")
+    os.makedirs(folder, exist_ok=True)
+    copy = os.path.join(folder, hashlib.sha1(path.encode()).hexdigest()[:10] + "-" + os.path.basename(path))
+    if not os.path.exists(copy):
+        shutil.copy2(path, copy)
+        with open(copy + ".place", "w", encoding="utf-8") as f:
+            f.write(path)
+
+
+def games_folders():
+    """Where the games of all known stores are."""
+    prefixes = [e.get("prefix", "") for e in read_store_list().values() if isinstance(e, dict)]
+    prefixes += [str(d["game"].get("prefix") or "") for _, _, d in lutris_stores()]
+    found = [e["games"] for e in read_store_list().values() if isinstance(e, dict) and e.get("games")]
+    for p in filter(None, prefixes):
+        found += [os.path.join(p, "dosdevices/g:"), os.path.join(p, "drive_c/GOG Games"), os.path.join(p, "drive_c/Program Files (x86)/GOG Galaxy/Games"),
+                  os.path.join(p, "drive_c/Program Files/GOG Galaxy/Games")]
+    return sorted({os.path.realpath(p) for p in found if os.path.isdir(p)})
+
+
+def dark_dos_games():
+    """Old DOS games that draw with "overlay". Wine cannot do that: the game runs, but its picture stays black."""
+    found = []
+    for base in games_folders():
+        for depth in ("*", "*/*"):
+            for path in glob.glob(os.path.join(glob.escape(base), depth, "*.conf")):
+                folder = os.path.dirname(path)
+                if not any(n.lower() == "dosbox" for n in os.listdir(folder)):
+                    continue
+                try:
+                    with open(path, "rb") as f:
+                        if re.search(rb"(?mi)^output[ \t]*=[ \t]*overlay[ \t]*\r?$", f.read()):
+                            found.append(path)
+                except OSError:
+                    pass
+    return sorted(set(found))
+
+
+def repair_dos_games():
+    names = []
+    for path in dark_dos_games():
+        try:
+            save_original(path)
+            with open(path, "rb") as f:
+                text = f.read()
+            with open(path, "wb") as f:
+                f.write(re.sub(rb"(?mi)^(output[ \t]*=[ \t]*)overlay", rb"\1opengl", text))
+            names.append(os.path.basename(os.path.dirname(path)))
+        except OSError as e:
+            log("cannot change", path, "-", e)
+    return names
+
+
 def cmd_check(_):
     parts = missing_parts()
     umu = find_umu()
@@ -1321,7 +1388,10 @@ def cmd_check(_):
         say(f"  none found. Install one with: {NAME} setup")
     for name, place, state in rows:
         say(f"  {name:26} {place:20} {state}")
-    if any("can be better" in x[2] for x in rows):
+    dark = [] if parts else dark_dos_games()
+    for path in dark:
+        say(f"  {os.path.basename(os.path.dirname(path)):26} {'game':20} can be better: black picture")
+    if dark or any("can be better" in x[2] for x in rows):
         say(f"\nRepair them with: {NAME} repair   (you can undo it)")
 
 
@@ -1336,13 +1406,7 @@ def cmd_repair(a):
         lack = missing_settings(key, data)
         if (only and key != only) or not lack:
             continue
-        folder = os.path.join(CONFIG_DIR, "before-repair")
-        os.makedirs(folder, exist_ok=True)
-        copy = os.path.join(folder, os.path.basename(path))
-        if not os.path.exists(copy):                           # keep the very first state
-            shutil.copy2(path, copy)
-            with open(copy + ".place", "w", encoding="utf-8") as f:
-                f.write(path)
+        save_original(path)
         if not isinstance(data.get("system"), dict):
             data["system"] = {}
         if not isinstance(data["system"].get("env"), dict):
@@ -1353,7 +1417,12 @@ def cmd_repair(a):
         os.replace(path + ".new", path)
         count += 1
         say(f"{data.get('name') or RECIPES[key]['name']}: repaired ({', '.join(sorted(lack))})")
-    say("Close the store and open it again to see the change. Undo: " + NAME + " undo" if count else "Nothing to repair.")
+    games = [] if only else repair_dos_games()
+    for name in games:
+        say(f"{name}: repaired (old DOS game, its picture was black)")
+    if count:
+        say("Close the store and open it again to see the change.")
+    say("Undo: " + NAME + " undo" if count or games else "Nothing to repair.")
 
 
 def cmd_undo(_):

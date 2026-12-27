@@ -1,26 +1,26 @@
 # Game Store Helper 🎮
 
-**No more black box around the messages of your game stores on Linux.** You keep the messages, only the black part goes away.
+**Your Windows game stores on Linux: easy to install, sharp to read, and without black boxes.** For Epic Games, GOG Galaxy, Ubisoft Connect, Battle.net, EA app and Amazon Games.
 
-> Unofficial fan project. Not made, approved or supported by Epic Games, GOG, Ubisoft, EA, Blizzard, Amazon, Rockstar Games or Valve.
+> Unofficial fan project. Not made, approved or supported by Epic Games, GOG, Ubisoft, Blizzard, EA, Amazon or Valve.
 
-![Before: a black box covers part of the screen. After: only the small message is visible.](docs/before-after.svg)
-
-Epic Games, GOG Galaxy and other Windows stores run well on Linux. But when they tell you about a finished download or a new offer, a big black box can cover the corner of your screen. Sometimes it even stays there.
+![The helper installs a new store, repairs a store that is in Lutris, and shows messages without a black box.](docs/what-it-does.svg)
 
 ## What you get
 
-- The black box is gone. **The message stays**, in its place and with its own look.
-- You can **still click the message**, and you can click everything beside it.
-- It **starts by itself** when you sign in. There is nothing to set up.
-- **Your games and store windows are not touched.** It only looks for these small messages in the corner.
-- You can **add your own store** with one command.
+- **A new store with one command.** The helper downloads it from the maker's website, sets it up and puts it into your start menu.
+- **Settings that were tested.** For example, GOG Galaxy: sharp text, and installing games works.
+- **A repair for stores you already have in Lutris.** One command, and one command to undo it.
+- **No more black box** around the messages of your stores. The message stays, and you can click it.
+- **Your own files are safe.** It needs no administrator rights and does not change your games.
+
+![Before: a black box covers part of the screen. After: only the small message is visible.](docs/before-after.svg)
 
 ## Is it for me?
 
-Yes, if you use a **Windows game store on Linux**, through Lutris, Heroic, Bottles, Steam or plain Wine/Proton, and you see black boxes.
+Yes, if you want to use a **Windows game store on Linux**. You need about **5 minutes**. You copy a few commands, you do not need to understand them.
 
-You need about **3 minutes**. You copy a few commands, you do not need to understand them.
+If you only want to play and do not need the original store programs, look at [Heroic](https://heroicgameslauncher.com) first. It is a Linux program for games from Epic, GOG and Amazon.
 
 ## Install
 
@@ -31,39 +31,48 @@ You need about **3 minutes**. You copy a few commands, you do not need to unders
 **Short version** for Fedora and Nobara ([other systems](docs/EASY-GUIDE.md#step-1-get-the-parts)):
 
 ```bash
-sudo dnf install git python3-xlib python3-pillow
+sudo dnf install git python3-xlib python3-pillow python3-pyyaml umu-launcher
 git clone https://github.com/Empition/game-store-helper
 ./game-store-helper/game-store-helper install
 ```
 
-Try it. A test message appears at the bottom right, without a black box:
+Now choose what you need:
 
 ```bash
-game-store-helper test
+game-store-helper setup      # install a store: choose it from a list
+game-store-helper check      # look at your system and your stores
+game-store-helper repair     # give the stores in Lutris the tested settings
 ```
-
-**Remove it:** `game-store-helper uninstall`
 
 ## Which stores?
 
-| Store | State |
-|---|---|
-| Epic Games | ✅ works, tested with a real message ("All files verified") |
-| GOG Galaxy | ✅ works, tested with real messages ("Installation failed", later the finished installation) |
-| Ubisoft Connect | ✅ nothing to repair: its messages are already see-through (checked with GE-Proton 11-19) |
-| EA app | ✅ nothing to repair: its messages are already see-through (checked with a real message, GE-Proton 11-19) |
-| Battle.net, Amazon Games, Rockstar Games, itch, Humble App, Legacy Games, IndieGala, Playnite, Big Fish Games, Wargaming | ❔ prepared, tested only with a copy of the fault. Please [tell us](CONTRIBUTING.md) |
-| Steam for Linux | not needed, it is a real Linux program |
-| Your store is missing? | [add it yourself](docs/EASY-GUIDE.md#my-store-is-missing) with two commands |
+| Store | Install and open | Text | Messages |
+|---|---|---|---|
+| Epic Games | ✅ | ✅ sharp | ✅ repaired, tested with real messages |
+| GOG Galaxy | ✅ | ✅ sharp, **repaired** | ✅ repaired, tested with real messages |
+| Ubisoft Connect | ✅ | ✅ sharp | ✅ nothing to repair |
+| EA app | ✅ | ✅ sharp | ✅ nothing to repair, seen with a real message |
+| Battle.net | ✅ | ✅ sharp | ❔ prepared, no real message seen yet |
+| Amazon Games | ✅ | ✅ sharp | ❔ prepared, no real message seen yet |
+| Rockstar Games, itch, Humble App, Legacy Games, IndieGala, Playnite, Big Fish Games, Wargaming | - | - | ❔ prepared, not tested |
+| Steam | not needed, it is a real Linux program | | |
+
+✅ = seen on our PC with GE-Proton 11-19.
+
+## And the games?
+
+@GAMES@
+
+**Not every game runs on Linux.** Some makers block it with their anti-cheat system, for example League of Legends. This helper cannot change that and does not try to. Look at [ProtonDB](https://www.protondb.com) and [Are We Anti-Cheat Yet](https://areweanticheatyet.com) before you buy.
 
 ## Which Linux desktops?
 
 | Desktop | State |
 |---|---|
 | KDE Plasma on Wayland | ✅ works, used on a real PC (Nobara 44, Plasma 6.8, NVIDIA) |
-| KDE Plasma, GNOME (Mutter), Xfce, Openbox with picom, all on X11 | ✅ pass our automatic tests |
+| KDE Plasma, GNOME (Mutter), Xfce, Openbox with picom, all on X11 | ✅ the message part passes our automatic tests |
 | GNOME on Wayland, Cinnamon and others | ❔ not tested |
-| Steam Deck in Gaming Mode | ❌ not for this. In Desktop Mode: ❔ not tested |
+| Steam Deck | ❔ not tested |
 
 > **Beta.** So far used on one real PC only. It may need changes on other systems. Please [tell us](CONTRIBUTING.md) what works for you.
 
@@ -71,19 +80,22 @@ game-store-helper test
 
 # For IT professionals
 
-Don't trust it, check it. **One Python file**, no ready-made programs, no network code, no telemetry, no administrator rights.
+Don't trust it, check it. **One Python file**, no ready-made programs, no telemetry, no administrator rights. It goes online only when you type `setup`, and then only to the maker of the store.
 
 ![The store shows a message in a black box, the helper makes that window invisible, cuts out the message, and shows it.](docs/how-it-works.svg)
 
 | Document | Content |
 |---|---|
 | [How it works](docs/HOW-IT-WORKS.md) | the cause, how a message is recognised, how it is repaired, files and folders |
+| [Stores and settings](docs/STORES.md) | each setting: what was wrong, how we found it, what was measured |
 | [How to verify it](docs/VERIFY.md) | what it can see, how to check that it sends nothing, how to run the tests |
 | [Reporting a security problem](SECURITY.md) | privately, please |
 | [Contributing](CONTRIBUTING.md) | what helps most |
 | [Changelog](CHANGELOG.md) | versions |
 
-**In one paragraph:** Wine gives some windows with per-pixel transparency a 24-bit X11 window, so the alpha channel is lost and "nothing" becomes black. The helper listens for new windows of known store programs. A window that is a message gets `_NET_WM_WINDOW_OPACITY = 0` and an input shape that covers only the message, so clicks still reach the store. A second, 32-bit window of ours shows the same picture with everything outside the message transparent. Nothing is injected into the store, and Wine is not changed.
+**Stores in one paragraph:** each store gets its own prefix under GE-Proton through `umu-run`, with the settings from [Stores and settings](docs/STORES.md), and drive G: for the games. `repair` adds only missing environment settings to the entries of Lutris, keeps your own values, and saves the old file first.
+
+**Messages in one paragraph:** Wine gives some windows with per-pixel transparency a 24-bit X11 window, so the alpha channel is lost and "nothing" becomes black. The helper listens for new windows of known store programs. A window that is a message gets `_NET_WM_WINDOW_OPACITY = 0` and an input shape that covers only the message, so clicks still reach the store. A second, 32-bit window of ours shows the same picture with everything outside the message transparent. Nothing is injected into the store, and Wine is not changed.
 
 It was written with Claude and has **not** had an independent security review. If you can do one, please do.
 
@@ -91,12 +103,18 @@ It was written with Claude and has **not** had an independent security review. I
 
 ```text
 game-store-helper install [--to FOLDER]   install or update it, start it now and at every sign-in
-game-store-helper uninstall               remove it
+game-store-helper uninstall               remove it. Your stores and games stay
+game-store-helper setup [STORE]           install a store: epic, gog, ubisoft, battlenet, ea, amazon
+        --games FOLDER  --to FOLDER  --proton FOLDER
+game-store-helper open STORE              open it (the start menu does the same)
+game-store-helper check                   look at your system and your stores
+game-store-helper repair [STORE]          give stores in Lutris the tested settings
+game-store-helper undo                    take back what repair changed
 game-store-helper test                    show a test message
-game-store-helper status                  is it running, which stores, how many messages were repaired
-game-store-helper start | stop            start or stop it now
+game-store-helper status                  the message helper: is it running, how many messages were repaired
+game-store-helper start | stop            start or stop the message helper
 game-store-helper find                    list the open Windows programs
-game-store-helper add "Name" program.exe  add a store
+game-store-helper add "Name" program.exe  add a store to the message helper
 ```
 
 ---

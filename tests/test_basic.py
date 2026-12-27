@@ -59,6 +59,16 @@ class Settings(unittest.TestCase):
             finally: p.kill(); p.wait()
         self.assertEqual(gsh.windows_program("x"), ""); self.assertEqual(gsh.windows_program(999999999), "")
 
+class GamesFolder(unittest.TestCase):
+    def test_ubisoft(self):
+        for old in (None, "", "user:\n  x: 1\n", "misc:\n  a: b\nuser:\n  x: 1\n", "misc:\n  a: b\n  game_installation_path: C:/old/\n  c: d\n"):
+            with tempfile.TemporaryDirectory() as t:
+                p = t + "/drive_c/users/steamuser/AppData/Local/Ubisoft Game Launcher/settings.yaml"; os.makedirs(os.path.dirname(p))
+                if old is not None: open(p, "w").write(old)
+                self.assertTrue(gsh.set_games_folder("ubisoft", t)); new = open(p).read(); self.assertEqual(new.count("game_installation_path: G:/"), 1, new); self.assertEqual(new.count("misc:"), 1); self.assertNotIn("C:/old", new)
+                for line in (old or "").splitlines():
+                    if "old" not in line: self.assertIn(line, new.splitlines())
+
 class Install(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(); self.home = self.tmp.name + "/my home"; os.makedirs(self.home + "/run")
