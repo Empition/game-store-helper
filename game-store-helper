@@ -1,0 +1,844 @@
+#!/usr/bin/env python3
+# Game Store Helper - https://github.com/Empition/game-store-helper
+# Free for everyone, not to be sold. See the file LICENSE.
+"""Removes the black box around pop-up messages of Windows game stores on Linux.
+
+Why it happens: a store draws its message in a large see-through window. Wine and Proton lose
+the transparency of some of these windows, so the empty part turns black and covers your screen.
+
+What this program does: it makes only that window invisible and draws the same message, without
+the black part, in the same place. Clicks still reach the original message.
+"""
+import argparse
+import atexit
+import configparser
+import ctypes
+import fcntl
+import hashlib
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+VERSION = "0.1.0"
+NAME = "game-store-helper"
+HOME = os.path.expanduser("~")
+CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), NAME)
+CONFIG = os.path.join(CONFIG_DIR, "config.ini")
+DATA_DIR = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local/share"), NAME)
+STATE_DIR = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local/state"), NAME)
+AUTOSTART = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"),
+                         "autostart", NAME + ".desktop")
+COMMAND = os.path.join(HOME, ".local/bin", NAME)
+RUNTIME = os.environ.get("XDG_RUNTIME_DIR") or STATE_DIR
+LOG = os.path.join(STATE_DIR, "log.txt")
+
+# Store: program names (small letters), titles of its pop-ups.
+# "always": the program draws nothing but pop-ups, so every window of it is one.
+STORES = {
+    "Epic Games": {"programs": ["epicgameslauncher.exe"], "titles": ["Notifications"]},
+    "GOG Galaxy": {"programs": ["galaxyclient.exe"], "always": ["gog galaxy notifications renderer.exe"]},
+    "Ubisoft Connect": {"programs": ["upc.exe", "ubisoftconnect.exe", "uplaywebcore.exe"],
+                        "titles": ["Ubisoft Connect Notification"]},
+    "EA app": {"programs": ["eadesktop.exe", "ealauncher.exe", "origin.exe"]},
+    "Battle.net": {"programs": ["battle.net.exe", "battle.net launcher.exe"]},
+    "Amazon Games": {"programs": ["amazon games.exe", "amazon games ui.exe"]},
+    "Rockstar Games": {"programs": ["launcher.exe", "socialclubhelper.exe", "rockstarservice.exe"]},
+    "itch": {"programs": ["itch.exe"]},
+    "Humble App": {"programs": ["humble app.exe"]},
+    "Legacy Games": {"programs": ["legacy games launcher.exe"]},
+    "IndieGala": {"programs": ["igclient.exe"]},
+    "Playnite": {"programs": ["playnite.desktopapp.exe", "playnite.fullscreenapp.exe"]},
+    "Big Fish Games": {"programs": ["bfgclient.exe", "bfggameservices.exe"]},
+    "Wargaming Game Center": {"programs": ["wgc.exe"]},
+    "Steam for Windows": {"programs": ["steam.exe", "steamwebhelper.exe"]},
+}
+
+BLACK = 8            # colour values up to this count as black (0 to 255)
+GAP = 24             # that many empty lines separate two messages
+CORNER = 16          # size of the round corners that are copied exactly
+FAST, SLOW = 60, 400  # milliseconds between two looks: while a pop-up is open, otherwise
+
+
+# ------------------------------------------------------------------ small things
+def say(*text):
+    print(*text, flush=True)
+
+
+def log(*text):
+    line = time.strftime("%Y-%m-%d %H:%M:%S ") + " ".join(str(t) for t in text)
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        if os.path.exists(LOG) and os.path.getsize(LOG) > 200_000:
+            os.replace(LOG, LOG + ".old")
+        with open(LOG, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except OSError:
+        pass
+    if sys.stdout and sys.stdout.isatty():
+        say(line)
+
+
+def missing_parts():
+    parts = []
+    for module, package in (("Xlib", "xlib"), ("PIL", "pillow")):
+        try:
+            __import__(module)
+        except ImportError:
+            parts.append(package)
+    return parts
+
+
+def install_hint(parts):
+    names = {"dnf": {"xlib": "python3-xlib", "pillow": "python3-pillow"},
+             "apt": {"xlib": "python3-xlib", "pillow": "python3-pil"},
+             "pacman": {"xlib": "python-xlib", "pillow": "python-pillow"},
+             "zypper": {"xlib": "python3-python-xlib", "pillow": "python3-Pillow"}}
+    how = {"dnf": "sudo dnf install", "apt": "sudo apt install", "pacman": "sudo pacman -S", "zypper": "sudo zypper install"}
+    for tool, packages in names.items():
+        if shutil.which(tool):
+            return how[tool] + " " + " ".join(packages[p] for p in parts)
+    return "install these Python packages with your system's software manager: " + ", ".join(parts)
+
+
+def need_parts():
+    parts = missing_parts()
+    if parts:
+        sys.exit("Something is missing. Copy this line into the terminal, then try again:\n\n  " + install_hint(parts) + "\n")
+
+
+def load_stores():
+    """The built-in list plus the user's own stores from config.ini."""
+    stores = {name: {"programs": list(s.get("programs", [])), "always": list(s.get("always", [])),
+                     "titles": list(s.get("titles", []))} for name, s in STORES.items()}
+    ini = configparser.ConfigParser(interpolation=None, strict=False)
+    try:
+        ini.read(CONFIG, encoding="utf-8")
+    except (configparser.Error, UnicodeDecodeError) as e:
+        log("config.ini cannot be read and is ignored:", str(e).splitlines()[0])
+        return stores
+    for section in ini.sections():
+        entry = ini[section]
+        if entry.get("enabled", "yes").strip().lower() in ("no", "off", "false", "0"):
+            stores.pop(section, None)
+            continue
+        s = stores.setdefault(section, {"programs": [], "always": [], "titles": []})
+        for key in ("programs", "always", "titles"):
+            for value in entry.get(key, "").split(","):
+                value = value.strip()
+                if key != "titles":
+                    value = value.lower()
+                if value and value not in s[key]:
+                    s[key].append(value)
+    return stores
+
+
+def windows_program(pid):
+    """Name of the Windows program behind a Linux process number, for example upc.exe."""
+    try:
+        with open(f"/proc/{int(pid)}/cmdline", "rb") as f:
+            first = f.read(4096).split(b"\0")[0].decode("utf-8", "replace")
+    except (OSError, ValueError, TypeError):
+        return ""
+    match = re.match(r'"?(.*?\.exe)(?=$|[\s"])', first, re.IGNORECASE)   # options can follow in the same text
+    return re.split(r"[\\/]", match.group(1))[-1].lower() if match else ""
+
+
+# ------------------------------------------------------------------ the picture
+def find_messages(image):
+    """Where the messages are in a window picture: a list of boxes, without the black around them."""
+    mask = image.convert("RGB").split()
+    from PIL import ImageChops
+    light = ImageChops.lighter(ImageChops.lighter(mask[0], mask[1]), mask[2])
+    seen = light.point(lambda v: 255 if v > BLACK else 0)
+    if not seen.getbbox():
+        return seen, []
+    lines = seen.getprojection()[1]
+    blocks, start, last = [], None, None
+    for y, used in enumerate(lines):
+        if used:
+            if start is None:
+                start = y
+            elif y - last > GAP:
+                blocks.append((start, last + 1))
+                start = y
+            last = y
+    blocks.append((start, last + 1))
+    boxes = []
+    for top, bottom in blocks:
+        left, _, right, _ = seen.crop((0, top, image.width, bottom)).getbbox()
+        if right - left >= 60 and bottom - top >= 24:         # smaller things are only specks
+            boxes.append((left, top, right, bottom))
+    return seen, boxes
+
+
+def make_shape(seen, boxes):
+    """What must be visible: the boxes, with their round corners. A dark message never gets holes."""
+    from PIL import Image
+    shape = Image.new("L", seen.size, 0)
+    for left, top, right, bottom in boxes:
+        shape.paste(255, (left, top, right, bottom))
+        height = bottom - top
+        edge = min(CORNER, height // 2)
+        for y in list(range(top, top + edge)) + list(range(bottom - edge, bottom)):
+            row = seen.crop((left, y, right, y + 1)).getbbox()
+            if not row:
+                continue
+            a, b = row[0], (right - left) - row[2]
+            if 0 < a <= CORNER:
+                shape.paste(0, (left, y, left + a, y + 1))
+            if 0 < b <= CORNER:
+                shape.paste(0, (right - b, y, right, y + 1))
+    return shape
+
+
+def black_frame(image):
+    """True if the outer edge of the picture is black on all four sides: the sign of lost transparency."""
+    w, h = image.size
+    if w < 60 or h < 40:
+        return False
+    grey = image.convert("RGB")
+    for box in ((0, 0, w, 3), (0, h - 3, w, h), (0, 0, 3, h), (w - 3, 0, w, h)):
+        if max(high for _, high in grey.crop(box).getextrema()) > BLACK:
+            return False
+    return True
+
+
+# ------------------------------------------------------------------ the helper itself
+class Mirror:
+    """Our own see-through window that shows the message without the black part."""
+
+    def __init__(self, helper, x, y, w, h):
+        from Xlib import X
+        from Xlib.ext import shape
+        self.d, self.size, self.pos, self.pix = helper.d, (w, h), (x, y), None
+        self.win = helper.root.create_window(
+            x, y, w, h, 0, 32, X.InputOutput, helper.visual, colormap=helper.colormap, background_pixel=0,
+            border_pixel=0, override_redirect=1, event_mask=0)
+        self.win.set_wm_class(NAME, NAME)
+        self.win.set_wm_name("Game Store Helper")
+        self.win.change_property(helper.atom("_NET_WM_WINDOW_TYPE"), helper.atom("ATOM"), 32,
+                                 [helper.atom("_NET_WM_WINDOW_TYPE_NOTIFICATION")])
+        self.win.shape_rectangles(shape.SO.Set, shape.SK.Input, 0, 0, 0, [])       # clicks go through it
+        self.gc, self.shown = None, False
+
+    def draw(self, image, mask):
+        """image: RGB, mask: L (255 = visible)."""
+        from PIL import Image
+        from Xlib import X
+        w, h = self.size
+        r, g, b = image.split()
+        empty = Image.new("L", image.size, 0)
+        cut = [Image.composite(c, empty, mask) for c in (r, g, b)]
+        # one pixel in memory: blue, green, red, alpha. Only the order of the letters matters to PIL.
+        data = Image.merge("RGBA", (cut[2], cut[1], cut[0], mask)).tobytes()
+        pix = self.win.create_pixmap(w, h, 32)
+        gc = pix.create_gc()
+        rows = max(1, 200_000 // (w * 4))
+        for y in range(0, h, rows):
+            n = min(rows, h - y)
+            pix.put_image(gc, 0, y, w, n, X.ZPixmap, 32, 0, data[y * w * 4:(y + n) * w * 4])
+        self.win.change_attributes(background_pixmap=pix)
+        self.win.clear_area(0, 0, 0, 0)
+        gc.free()
+        if self.pix:
+            self.pix.free()
+        self.pix = pix
+        if not self.shown:
+            self.win.map()
+            self.shown = True
+        self.win.raise_window()
+
+    def move(self, x, y):
+        if (x, y) != self.pos:
+            self.pos = (x, y)
+            self.win.configure(x=x, y=y)
+
+    def hide(self):
+        if self.shown:
+            self.win.unmap()
+            self.shown = False
+
+    def close(self):
+        self.win.destroy()
+        if self.pix:
+            self.pix.free()
+
+
+class Helper:
+    def __init__(self, stores=None):
+        from Xlib import X, display
+        self.X = X
+        self.d = display.Display()
+        self.d.set_error_handler(lambda *a: None)              # windows can vanish at any moment
+        self.screen = self.d.screen()
+        self.root = self.screen.root
+        self.atoms = {}
+        self.stores = stores if stores is not None else load_stores()
+        self.by_program = {}
+        for name, s in self.stores.items():
+            for p in s["programs"]:
+                self.by_program[p] = (name, False)
+            for p in s["always"]:
+                self.by_program[p] = (name, True)
+        self.visual = None
+        for depth in self.screen.allowed_depths:
+            if depth.depth == 32:
+                for v in depth.visuals:
+                    if v.visual_class == X.TrueColor and v.red_mask == 0xff0000 and v.blue_mask == 0xff:
+                        self.visual = v.visual_id
+        if not self.visual:
+            raise RuntimeError("this desktop has no see-through windows")
+        self.colormap = self.root.create_colormap(self.visual, X.AllocNone)
+        self.root.change_attributes(event_mask=X.SubstructureNotifyMask)
+        self.wayland = bool(self.d.query_extension("XWAYLAND")) or os.environ.get("XDG_SESSION_TYPE") == "wayland"
+        self.windows = {}                                      # window number -> what we know
+        self.active = True
+        self.names = [self.atom(n) for n in ("WM_CLASS", "WM_NAME", "_NET_WM_NAME", "_NET_WM_PID")]
+        self.count = 0
+
+    # -- reading
+    def atom(self, name):
+        if name not in self.atoms:
+            self.atoms[name] = self.d.intern_atom(name)
+        return self.atoms[name]
+
+    def prop(self, w, name):
+        value = w.get_full_property(self.atom(name), self.X.AnyPropertyType)
+        return list(value.value) if value else []
+
+    def title(self, w):
+        value = w.get_full_property(self.atom("_NET_WM_NAME"), self.X.AnyPropertyType)
+        text = value.value if value else (w.get_wm_name() or "")
+        return text.decode("utf-8", "replace") if isinstance(text, bytes) else str(text)
+
+    def store_of(self, w):
+        """(store, always) of a window, or None if it does not belong to a store."""
+        names = [n.lower() for n in (w.get_wm_class() or ())]
+        for n in names:
+            if n in self.by_program:
+                return self.by_program[n]
+        # Started through Steam the window is only called steam_app_123: ask the process instead.
+        pid = self.prop(w, "_NET_WM_PID")
+        if pid:
+            return self.by_program.get(windows_program(pid[0]))
+        return None
+
+    def monitors(self):
+        try:
+            from Xlib.ext import randr
+            found = [(m.x, m.y, m.width_in_pixels, m.height_in_pixels)      # the main monitor first
+                     for m in sorted(randr.get_monitors(self.root).monitors, key=lambda m: not m.primary)]
+            if found:
+                return found
+        except Exception:                                      # an old X server without this part
+            pass
+        g = self.root.get_geometry()
+        return [(0, 0, g.width, g.height)]
+
+    def place(self, w, g):
+        p = self.root.translate_coords(w, 0, 0)
+        return p.x, p.y
+
+    def picture(self, w, g):
+        from PIL import Image
+        raw = w.get_image(0, 0, g.width, g.height, self.X.ZPixmap, 0xffffffff)
+        return Image.frombytes("RGB", (g.width, g.height), raw.data, "raw", "BGRX")
+
+    def see_through(self):
+        """Can this desktop show see-through windows? On Wayland always, on X11 only with desktop effects."""
+        if self.wayland:
+            return True
+        owner = self.d.get_selection_owner(self.atom(f"_NET_WM_CM_S{self.d.get_default_screen()}"))
+        return owner != self.X.NONE
+
+    # -- deciding
+    def side_window(self, w):
+        """Pop-ups are never in the taskbar. Main windows and games are."""
+        if w.get_attributes().override_redirect:
+            return True
+        if self.atom("_NET_WM_STATE_SKIP_TASKBAR") in self.prop(w, "_NET_WM_STATE"):
+            return True
+        kinds = [self.atom("_NET_WM_WINDOW_TYPE_" + k) for k in ("NOTIFICATION", "UTILITY", "TOOLTIP")]
+        return any(k in self.prop(w, "_NET_WM_WINDOW_TYPE") for k in kinds)
+
+    def in_corner(self, x, y, w, h):
+        """A message window: small, and close to a corner of a monitor."""
+        for mx, my, mw, mh in self.monitors():
+            cx, cy = x + w // 2, y + h // 2
+            if mx <= cx < mx + mw and my <= cy < my + mh:
+                side = min(abs(x - mx), abs(mx + mw - x - w))
+                end = min(abs(y - my), abs(my + mh - y - h))
+                return side <= 80 and end <= 160 and w <= mw * 0.45 and w * h <= mw * mh * 0.35
+        return False
+
+    def under_mouse(self, x, y, w, h):
+        p = self.root.query_pointer()
+        return x - 4 <= p.root_x <= x + w + 4 and y - 4 <= p.root_y <= y + h + 4
+
+    # -- acting
+    def make_invisible(self, w, boxes):
+        from Xlib import Xatom
+        from Xlib.ext import shape
+        w.change_property(self.atom("_NET_WM_WINDOW_OPACITY"), Xatom.CARDINAL, 32, [0])
+        areas = [(a, b, c - a, e - b) for a, b, c, e in boxes]
+        w.shape_rectangles(shape.SO.Set, shape.SK.Input, 0, 0, 0, areas)
+
+    def make_normal(self, w):
+        from Xlib.ext import shape
+        w.delete_property(self.atom("_NET_WM_WINDOW_OPACITY"))
+        w.shape_mask(shape.SO.Set, shape.SK.Input, 0, 0, self.X.NONE)
+
+    def release(self, number, gone=False):
+        k = self.windows.pop(number)
+        if k.get("mirror"):
+            k["mirror"].close()
+        if k.get("ours") and not gone:
+            self.make_normal(k["win"])
+
+    def check(self, w):
+        X = self.X
+        k = self.windows.get(w.id)
+        if k is None:
+            a = w.get_attributes()
+            if a.win_class != X.InputOutput:
+                self.windows[w.id] = {"win": w, "store": None, "until": time.monotonic() + 3600}
+                return False
+            store = self.store_of(w)
+            # The name of a window can come a moment after the window itself, so look again for two seconds.
+            k = self.windows[w.id] = {"win": w, "store": store, "until": time.monotonic() + 2, "ours": False,
+                                      "mirror": None, "last": None, "born": time.monotonic(), "checked": False}
+            w.change_attributes(event_mask=X.PropertyChangeMask)   # tell us when it gets its name
+        if not k["store"]:
+            if time.monotonic() > k["until"]:
+                return False
+            k["store"] = self.store_of(w)
+            if not k["store"]:
+                return False
+        store, always = k["store"]
+        g = w.get_geometry()
+        if g.width < 100 or g.height < 60 or g.depth == 32:    # 32: its transparency works, nothing to repair
+            return False
+        visible = w.get_attributes().map_state == X.IsViewable
+        if not k["ours"]:
+            sure = always or self.title(w) in self.stores[store]["titles"]
+            if sure:
+                k["ours"] = True
+                self.make_invisible(w, [])                     # before it is on the screen: no black flash
+            elif not visible:
+                k["checked"] = False
+                return False
+        if not visible:
+            if k["mirror"]:
+                k["mirror"].hide()
+            k["last"] = None
+            return False
+        x, y = self.place(w, g)
+        if not k["ours"]:
+            if not self.side_window(w) or not self.in_corner(x, y, g.width, g.height):
+                return False
+            if not k["checked"]:                               # a menu opens under the mouse, a message does not
+                k["checked"], k["menu"] = True, self.under_mouse(x, y, g.width, g.height)
+            if k["menu"]:
+                return False
+        image = self.picture(w, g)
+        finger = hashlib.blake2b(image.tobytes(), digest_size=16).digest() + repr((g.width, g.height)).encode()
+        if finger == k["last"]:
+            if k["ours"] and k["mirror"]:
+                k["mirror"].move(x, y)
+            return time.monotonic() - k.get("changed", 0) < 2  # nothing moves any more: look less often
+        k["last"], k["changed"] = finger, time.monotonic()
+        seen, boxes = find_messages(image)
+        if not black_frame(image):
+            full = [(0, 0, g.width, g.height)]
+            if not always and self.title(w) not in self.stores[store]["titles"]:
+                if k["ours"]:                                  # it fills its window now: leave it alone
+                    k["ours"] = False
+                    k["menu"] = k["checked"] = True
+                    self.make_normal(w)
+                    if k["mirror"]:
+                        k["mirror"].close()
+                        k["mirror"] = None
+                return False
+            boxes = boxes and full
+        elif not k["ours"] and not boxes and time.monotonic() - k["born"] < 1.5:
+            k["last"] = None
+            return True                                        # still empty: perhaps it is only starting
+        if not k["ours"]:
+            k["ours"] = True
+        self.make_invisible(w, boxes)
+        if not boxes:                                          # nothing but black: the message is over
+            if k["mirror"]:
+                k["mirror"].hide()
+            return False
+        m = k["mirror"]
+        if m and m.size != (g.width, g.height):
+            m.close()
+            m = None
+        if not m:
+            m = k["mirror"] = Mirror(self, x, y, g.width, g.height)
+        if not m.shown:
+            self.count += 1
+            log("message shown:", store, f"{g.width}x{g.height}", "at", f"{x},{y}")
+        m.move(x, y)
+        m.draw(image, make_shape(seen, boxes))
+        return True
+
+    def all_windows(self):
+        found = {w.id: w for w in self.root.query_tree().children}
+        for number in self.prop(self.root, "_NET_CLIENT_LIST"):   # desktops that put windows into frames
+            if number not in found:
+                found[number] = self.d.create_resource_object("window", number)
+        return found
+
+    def look(self, only=None):
+        """One look at all windows. True if a message is open."""
+        from Xlib import error
+        busy = False
+        works = self.see_through()
+        if works != self.active:
+            self.active = works
+            log("desktop effects are on again" if works else
+                "waiting: desktop effects are off, without them a window cannot be see-through")
+            if not works:
+                for number in list(self.windows):
+                    self.release(number)
+        if not works:
+            return False
+        try:
+            present = only or self.all_windows()
+        except (error.XError, AttributeError):
+            return False
+        mirrors = {k["mirror"].win.id for k in self.windows.values() if k.get("mirror")}
+        for number, w in present.items():
+            if number in mirrors:
+                continue
+            try:
+                busy = self.check(w) or busy
+            except (error.XError, AttributeError, ValueError, KeyError, TypeError):
+                pass                                           # closed while we looked at it
+        if not only:
+            for number in set(self.windows) - set(present):
+                self.release(number, gone=True)
+        self.d.flush()
+        return busy
+
+    def run(self):
+        import select
+        from Xlib import X
+        busy = False
+        while True:
+            self.d.flush()
+            wait = (FAST if busy else SLOW) / 1000
+            if not self.d.pending_events():
+                select.select([self.d.fileno()], [], [], wait)
+            new = {}
+            while self.d.pending_events():
+                e = self.d.next_event()
+                if e.type in (X.CreateNotify, X.MapNotify, X.UnmapNotify) or (
+                        e.type == X.PropertyNotify and e.atom in self.names and e.window.id != self.root.id):
+                    new[e.window.id] = e.window
+            if new:
+                busy = self.look(new) or busy
+            now = time.monotonic()
+            if now - getattr(self, "full_look", 0) >= wait * 0.9:
+                self.full_look = now
+                busy = self.look()
+
+    def close(self):
+        for number in list(self.windows):
+            try:
+                self.release(number)
+            except Exception:
+                pass
+        try:
+            self.d.sync()
+        except Exception:
+            pass
+
+
+# ------------------------------------------------------------------ commands
+def lock_file():
+    os.makedirs(RUNTIME, exist_ok=True)
+    screen = re.sub(r"\W", "_", os.environ.get("DISPLAY", ""))
+    return open(os.path.join(RUNTIME, f"{NAME}{screen}.lock"), "a+", encoding="ascii")
+
+
+def running():
+    """Process number of the running helper, or 0."""
+    with lock_file() as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return 0
+        except OSError:
+            f.seek(0)
+            return int(f.read().strip() or 0)
+
+
+def cmd_run(_):
+    need_parts()
+    lock = lock_file()
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        sys.exit("Game Store Helper is already running.")
+    lock.truncate(0)
+    lock.write(str(os.getpid()))
+    lock.flush()
+    try:
+        ctypes.CDLL(None).prctl(15, b"store-helper", 0, 0, 0)  # a readable name in the task manager
+    except (OSError, AttributeError):
+        pass
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(s, lambda *a: sys.exit(0))
+    from Xlib import error
+    started = time.monotonic()
+    while True:                                                # at sign-in the desktop may need a moment
+        try:
+            helper = Helper()
+            break
+        except (error.DisplayError, OSError) as e:
+            if time.monotonic() - started > 60:
+                log("stopped, no connection to the desktop:", e)
+                sys.exit(1)
+            time.sleep(2)
+        except RuntimeError as e:
+            log("stopped:", e)
+            sys.exit(1)
+    atexit.register(helper.close)
+    log("started, version", VERSION, "- stores:", ", ".join(helper.stores))
+    try:
+        helper.run()
+    except (error.ConnectionClosedError, BrokenPipeError, ConnectionError):
+        log("stopped: the desktop has closed")
+
+
+def start():
+    program = COMMAND if os.path.exists(COMMAND) else os.path.abspath(__file__)
+    subprocess.Popen([sys.executable, os.path.realpath(program), "run"], start_new_session=True, cwd="/",
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(50):
+        time.sleep(0.1)
+        if running():
+            time.sleep(0.4)
+            return bool(running())
+    return False
+
+
+def stop():
+    pid = running()
+    if not pid:
+        return False
+    os.kill(pid, signal.SIGTERM)
+    for _ in range(50):
+        if not running():
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def cmd_start(_):
+    need_parts()
+    if running():
+        say("Game Store Helper is already running.")
+    elif start():
+        say("Game Store Helper is running.")
+    else:
+        sys.exit("It did not start. The reason is in " + LOG)
+
+
+def cmd_stop(_):
+    say("Stopped." if stop() else "It was not running.")
+
+
+def cmd_status(_):
+    pid = running()
+    say("Game Store Helper", VERSION)
+    say("  Running:           ", f"yes (process {pid})" if pid else "no  (start it with: game-store-helper start)")
+    say("  Starts by itself:  ", "yes" if os.path.exists(AUTOSTART) else "no")
+    parts = missing_parts()
+    say("  Missing parts:     ", install_hint(parts) if parts else "none")
+    say("  Stores:            ", ", ".join(load_stores()))
+    say("  Your settings:     ", CONFIG if os.path.exists(CONFIG) else "none")
+    if os.path.exists(LOG):
+        with open(LOG, encoding="utf-8", errors="replace") as f:
+            shown = [line for line in f if "message shown" in line]
+        say("  Messages repaired: ", len(shown), ("- last: " + shown[-1].strip()) if shown else "")
+
+
+def cmd_find(_):
+    """Shows the open Windows programs, so that a new store can be added."""
+    need_parts()
+    helper = Helper()
+    rows = set()
+    for w in helper.all_windows().values():
+        try:
+            pid = helper.prop(w, "_NET_WM_PID")
+            program = windows_program(pid[0]) if pid else ""
+            program = program or next((n.lower() for n in (w.get_wm_class() or ()) if n.lower().endswith(".exe")), "")
+            if program and program not in ("explorer.exe", "umu.exe", "steam.exe"):
+                store = helper.by_program.get(program)
+                rows.add((program, store[0] if store else "not known yet"))
+        except Exception:
+            continue
+    if not rows:
+        say("No Windows program is open. Open the store first, then try again.")
+        return
+    say(f"{'PROGRAM':45} STORE")
+    for program, store in sorted(rows):
+        say(f"{program:45} {store}")
+    say("\nAdd a store:  game-store-helper add \"Name of the store\" program.exe")
+
+
+def cmd_add(a):
+    program = a.program.strip().lower()
+    if not program.endswith(".exe") or "," in program or "/" in program or "\\" in program:
+        sys.exit("The program must be a plain name such as store.exe. See: game-store-helper find")
+    name = " ".join(a.name.split())
+    if not name or "]" in name or "[" in name:
+        sys.exit("Please choose a simple name for the store.")
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    ini = configparser.ConfigParser(interpolation=None, strict=False)
+    ini.read(CONFIG, encoding="utf-8")
+    if not ini.has_section(name):
+        ini.add_section(name)
+    old = [p.strip() for p in ini[name].get("programs", "").split(",") if p.strip()]
+    ini[name]["programs"] = ", ".join(old + ([program] if program not in old else []))
+    with open(CONFIG, "w", encoding="utf-8") as f:
+        ini.write(f)
+    if running():
+        stop()
+        start()
+    say(f"Added: {name} ({program})")
+
+
+def cmd_test(a):
+    """Shows a copy of a faulty pop-up. With the helper running, no black box may be seen."""
+    need_parts()
+    from PIL import Image, ImageDraw
+    from Xlib import X, display
+    active = running()
+    d = display.Display()
+    s = d.screen()
+    helper = Helper()
+    mx, my, mw, mh = helper.monitors()[0]
+    w, h = 440, min(700, mh - 100)
+    x, y = mx + mw - w - 8, my + mh - h - 56
+    win = s.root.create_window(x, y, w, h, 0, s.root_depth, X.InputOutput, X.CopyFromParent, background_pixel=0,
+                               override_redirect=1, event_mask=X.ExposureMask | X.ButtonPressMask)
+    win.set_wm_class("gog galaxy notifications renderer.exe", "gog galaxy notifications renderer.exe")
+    win.set_wm_name("Game Store Helper test")
+    card = Image.new("RGB", (380, 104), (0, 0, 0))
+    draw = ImageDraw.Draw(card)
+    draw.rounded_rectangle((0, 0, 379, 103), 10, fill=(44, 47, 56))
+    draw.rounded_rectangle((14, 20, 78, 84), 8, fill=(97, 176, 255))
+    draw.text((96, 26), "Test message", fill=(255, 255, 255))
+    draw.text((96, 50), "Click here to end the test.", fill=(190, 195, 205))
+    win.map()
+    gc = win.create_gc()
+    say("A test message is shown at the bottom right for", a.seconds, "seconds.")
+    say("Good: you see only the message." if active else
+        "The helper is NOT running, so you see the black box. Start it with: game-store-helper start")
+    end, clicked = time.monotonic() + a.seconds, False
+    painted = 0
+    while time.monotonic() < end and not clicked:
+        if time.monotonic() - painted > 0.5:
+            win.put_pil_image(gc, 30, h - 134, card)
+            d.flush()
+            painted = time.monotonic()
+        while d.pending_events():
+            if d.next_event().type == X.ButtonPress:
+                clicked = True
+        time.sleep(0.05)
+    say("You clicked the message: clicks work." if clicked else "The test is over.")
+
+
+def cmd_install(a):
+    need_parts()
+    source = os.path.realpath(__file__)
+    folder = os.path.abspath(os.path.expanduser(a.to)) if a.to else DATA_DIR
+    target = os.path.join(folder, NAME)
+    if os.path.lexists(COMMAND) and not os.path.islink(COMMAND):
+        sys.exit(f"There is already another file at {COMMAND}. Nothing was changed.")
+    was = stop()
+    os.makedirs(folder, exist_ok=True)
+    if source != os.path.realpath(target):
+        shutil.copyfile(source, target + ".new")
+        os.chmod(target + ".new", 0o755)
+        os.replace(target + ".new", target)
+    os.makedirs(os.path.dirname(COMMAND), exist_ok=True)
+    if os.path.lexists(COMMAND):
+        os.remove(COMMAND)
+    os.symlink(target, COMMAND)
+    os.makedirs(os.path.dirname(AUTOSTART), exist_ok=True)
+    with open(AUTOSTART, "w", encoding="utf-8") as f:
+        f.write("[Desktop Entry]\nType=Application\nName=Game Store Helper\n"
+                "Comment=Removes the black box around messages of game stores\n"
+                f"Exec={desktop_quote(target)} run\n"
+                "Icon=preferences-desktop-notification\nTerminal=false\n")
+    ok = start()
+    say("Updated." if was else "Installed.", "It starts by itself from now on." if ok else
+        "But it did not start: see " + LOG)
+    say("Try it:  " + (NAME if shutil.which(NAME) else shlex.quote(COMMAND)) + " test")
+
+
+def desktop_quote(path):
+    if re.fullmatch(r"[\w./+-]+", path):
+        return path
+    text = re.sub(r'(["`$\\])', r"\\\1", path).replace("\\", "\\\\").replace("%", "%%")
+    return f'"{text}"'
+
+
+def cmd_uninstall(_):
+    stop()
+    folder = os.path.dirname(os.path.realpath(COMMAND)) if os.path.islink(COMMAND) else DATA_DIR
+    for path in (AUTOSTART, os.path.join(folder, NAME)):
+        if os.path.isfile(path):
+            os.remove(path)
+    if os.path.islink(COMMAND):
+        os.remove(COMMAND)
+    for path in (LOG, LOG + ".old"):
+        if os.path.isfile(path):
+            os.remove(path)
+    for path in (folder, STATE_DIR):
+        try:
+            os.rmdir(path)                                     # only if it is empty
+        except OSError:
+            pass
+    say("Removed." + (f" Your own settings are still in {CONFIG}" if os.path.exists(CONFIG) else ""))
+
+
+def main():
+    p = argparse.ArgumentParser(prog=NAME, description="Removes the black box around messages of Windows game stores on Linux.")
+    p.add_argument("--version", action="version", version=VERSION)
+    sub = p.add_subparsers(dest="command", metavar="COMMAND")
+    c = sub.add_parser("install", help="install it, and start it now and at every sign-in")
+    c.add_argument("--to", metavar="FOLDER", help="another folder for the program")
+    c.set_defaults(do=cmd_install)
+    for name, do, text in (("uninstall", cmd_uninstall, "remove it"), ("start", cmd_start, "start it now"),
+                           ("stop", cmd_stop, "stop it"), ("status", cmd_status, "show whether it works"),
+                           ("find", cmd_find, "list open Windows programs, to add a store"),
+                           ("run", cmd_run, "run it in this terminal")):
+        sub.add_parser(name, help=text).set_defaults(do=do)
+    c = sub.add_parser("test", help="show a test message")
+    c.add_argument("--seconds", type=int, default=20)
+    c.set_defaults(do=cmd_test)
+    c = sub.add_parser("add", help="add a store")
+    c.add_argument("name")
+    c.add_argument("program")
+    c.set_defaults(do=cmd_add)
+    a = p.parse_args()
+    if not a.command:
+        p.print_help()
+        return
+    if os.geteuid() == 0 and a.command in ("install", "run", "start") and not os.environ.get("GSH_ALLOW_ROOT"):
+        sys.exit("Please run it as your normal user, without sudo.")
+    a.do(a)
+
+
+if __name__ == "__main__":
+    main()
