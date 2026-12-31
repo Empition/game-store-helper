@@ -1,6 +1,6 @@
-# How it works: the messages
+# How it works: the messages, and the pictures in the taskbar
 
-This page is about the black box around messages. For installing and repairing stores see [Stores and settings](STORES.md).
+Most of this page is about the black box around messages. The [pictures in the taskbar](#pictures-in-the-taskbar) are at the end. For installing and repairing stores see [Stores and settings](STORES.md).
 
 ![Overview](how-it-works.svg)
 
@@ -39,6 +39,19 @@ We do not use the X11 *bounding* shape. It would cut the window, but Xwayland th
 
 **Limits everywhere:** soft shadows around a message are cut off, because they arrive as black. A pure black message without a border cannot be told from the background.
 
+## Pictures in the taskbar
+
+**The cause:** a Windows game should tell Windows which icon its window has. Some do not, for example Cyberpunk 2077. Windows then takes the icon from the `.exe`. Wine shows its general symbol, a small white window.
+
+**The repair:** once per second the helper looks at the list of open windows (`_NET_CLIENT_LIST`).
+
+1. The window must belong to a Windows program (`_NET_WM_PID`, `/proc/PID/cmdline`). It gets two seconds to bring its own picture.
+2. The helper acts only if `_NET_WM_ICON` is missing, or if it is Wine's general symbol. To know that symbol, it reads icon 32512 from the `user32.dll` of the same Wine and compares.
+3. It reads the icon from the game's `.exe` and puts it on the window in five sizes. The `.exe` is only read. If an Unreal Engine game has no icon in `Binaries/Win64`, the small starter in the main folder is used.
+4. For two minutes it looks again, because a game can lose the picture while it starts. After that the window is left alone.
+
+No file is changed, and it ends with the window. **Limits:** if a shortcut in your start menu belongs to the window (`StartupWMClass`), KDE and GNOME show the picture of the shortcut. The window manager Openbox gives such windows a symbol of its own, and the helper does not replace that. Seen with real games on KDE Plasma (Wayland): Cyberpunk 2077 repaired, Hogwarts Legacy brings its own picture and was left alone.
+
 ## Files and folders
 
 | Place | What |
@@ -67,6 +80,6 @@ enabled = no
 - `titles`: windows with these titles are messages
 - `enabled = no`: ignore a store from the built-in list
 
-The section `[settings]` is not a store. `automatic = no` there is the same as `game-store-helper auto off`.
+The section `[settings]` is not a store. `automatic = no` there is the same as `game-store-helper auto off`, and `icons = no` the same as `game-store-helper icons off`.
 
 After a change: `game-store-helper stop`, then `game-store-helper start`.

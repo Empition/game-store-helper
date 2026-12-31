@@ -8,6 +8,7 @@ It runs with your normal rights. Like every X11 program it *could* read other X1
 
 - It asks every X11 window for its class, title and process number, to find the stores.
 - It reads the **picture** only of windows that belong to a listed store and look like a message, or are a sure message window. Look for `get_image` in the source: there is one place, in `picture()`, called only from `check()`.
+- For the pictures in the taskbar it reads the **program file** (`.exe`) of an open Windows program that has no icon, and Wine's `user32.dll`. It only reads them: see `IconWatch`. `game-store-helper icons off` switches this off.
 - It does not read the keyboard. It asks where the mouse is only when a possible message opens.
 - Pictures stay in memory. They are never saved and never sent.
 - The message helper that runs all the time never goes online itself. Its only connection is the local one to your desktop (X11).

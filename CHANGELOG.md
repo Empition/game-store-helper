@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.0
+
+- Games get their own picture in the taskbar. Some games, for example Cyberpunk 2077, showed only a small white window there. This works by itself, for any game from any store
+- A game that brings its own picture is left alone, and no file is changed. `icons off` switches it off, `icons on` switches it on again
+
 ## 0.4.0
 
 - A stuck update of GOG Galaxy is now repaired automatically, also if GOG is in Lutris. You get a message, GOG closes, the update is finished, GOG opens again, and a second message says that it is up to date
