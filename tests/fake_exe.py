@@ -2,12 +2,12 @@
 import io, struct
 from PIL import Image
 
-def make(path, colour=(200, 60, 40), size=64, base=0x1000):
+def make(path, colour=(200, 60, 40), size=64, base=0x1000, number=1):
     sizes, blobs = (16, size), []
     for n in sizes:
         b = io.BytesIO(); Image.new("RGBA", (n, n), (*colour, 255)).save(b, "PNG"); blobs.append(b.getvalue())
     blobs.append(struct.pack("<HHH", 0, 1, len(sizes)) + b"".join(struct.pack("<BBBBHHIH", n % 256, n % 256, 0, 0, 1, 32, len(b), i + 1) for i, (n, b) in enumerate(zip(sizes, blobs))))
-    items = {3: [(1, 0), (2, 1)], 14: [(1, 2)]}                 # kind -> [(number, blob)]
+    items = {3: [(1, 0), (2, 1)], 14: [(number, 2)]}                 # kind -> [(number, blob)]
     table = lambda rows: struct.pack("<IIHHHH", 0, 0, 0, 0, 0, len(rows)) + b"".join(struct.pack("<II", *r) for r in rows)
     out, later = bytearray(16 + 8 * 2), []
     def put(data): at = len(out); out.extend(data); return at

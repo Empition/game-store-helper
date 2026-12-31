@@ -48,7 +48,7 @@ class Icons(unittest.TestCase):
                 bad = bytearray(good)
                 for _ in range(rnd.randint(1, 6)): bad[rnd.choice((rnd.randrange(128, 440), rnd.randrange(1024, 1400), rnd.randrange(len(bad))))] = rnd.randrange(256)
                 if i % 5 == 0: del bad[rnd.randrange(len(bad)):]
-                try: gsh.icon_in(bytes(bad))
+                try: gsh.icons_in(bytes(bad))
                 except gsh.ICON_ERRORS: refused += 1
             self.assertGreater(refused, 300)
             open(t + "/e.exe", "wb").close(); self.assertRaises(ValueError, gsh.read_icon, t + "/e.exe")

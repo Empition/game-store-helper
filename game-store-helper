@@ -220,30 +220,34 @@ def windows_program(pid):
     return re.split(r"[\\/]", windows_path(pid))[-1].lower()
 
 
+def wine_file(pid, name):
+    """A file or folder in the Windows folder that this process uses, or None."""
+    try:
+        with open(f"/proc/{int(pid)}/environ", "rb") as f:
+            m = re.search(rb"(?:^|\0)WINEPREFIX=([^\0]+)", f.read())
+    except OSError:
+        return None
+    prefix = os.fsdecode(m.group(1)) if m else os.path.join(HOME, ".wine")
+    return next((p for p in (os.path.join(prefix, sub, name) for sub in ("", "pfx")) if os.path.exists(p)), None)
+
+
 def program_file(pid):
     """Where this Windows program is on the disk, or None."""
     path = re.sub(r"^[\\/]{2}\?[\\/]", "", windows_path(pid)).replace("\\", "/")
     if not path:
         return None
-    bases = [f"/proc/{pid}/cwd"]                               # started by its name only
+    place = f"/proc/{pid}/cwd"                                 # started by its name only
     if re.match("[A-Za-z]:/", path):
-        try:
-            with open(f"/proc/{pid}/environ", "rb") as f:
-                m = re.search(rb"(?:^|\0)WINEPREFIX=([^\0]+)", f.read())
-        except OSError:
-            return None
-        prefix = os.fsdecode(m.group(1)) if m else os.path.join(HOME, ".wine")
-        bases = [os.path.join(prefix, sub, "dosdevices", path[:2].lower()) for sub in ("", "pfx")]
-        path = path[3:]
+        place, path = wine_file(pid, "dosdevices/" + path[:2].lower()), path[3:]
     elif path.startswith("/"):
-        bases = ["/"]
-    for place in bases:
+        place = "/"
+    if place:
         for part in filter(None, path.split("/")):             # Windows does not care about large and small letters
             if not os.path.exists(os.path.join(place, part)):
                 try:
                     part = next((n for n in os.listdir(place) if n.lower() == part.lower()), part)
                 except OSError:
-                    break
+                    return None
             place = os.path.join(place, part)
         if place.lower().endswith(".exe") and os.path.isfile(place):
             return place
@@ -1143,11 +1147,16 @@ def set_games_folder(key, prefix):
 
 def read_icon(exe):
     """The largest picture of a program's own icon."""
+    return max(read_icons(exe), key=lambda i: i.width)
+
+
+def read_icons(exe, number=None):
     with open(exe, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as d:    # a game can have hundreds of MB
-        return icon_in(d)
+        return icons_in(d, number)
 
 
-def icon_in(d):
+def icons_in(d, number=None):
+    """All sizes of one icon in a Windows file: the first one, or the one with this number."""
     from PIL import Image
     u = lambda kind, at: struct.unpack_from("<" + kind, d, at)
     pe = u("I", 60)[0]
@@ -1174,17 +1183,18 @@ def icon_in(d):
         return d[where(address):where(address) + size]
     kinds = dict(entries(0))
     icons = dict(entries(kinds[3] & 0x7fffffff))
-    group = leaf(entries(kinds[14] & 0x7fffffff)[0][1])
-    best = None
+    groups = entries(kinds[14] & 0x7fffffff)
+    group = leaf(dict(groups)[number] if number else groups[0][1])
+    found = []
     for i in range(struct.unpack_from("<H", group, 4)[0]):
         e = group[6 + 14 * i:20 + 14 * i]
         data = struct.pack("<HHH", 0, 1, 1) + e[:12] + struct.pack("<I", 22) + leaf(icons[struct.unpack_from("<H", e, 12)[0]])
         image = Image.open(io.BytesIO(data))
-        if image.width <= 1024 and image.height <= 1024 and (best is None or image.width > best.width):
-            best = image.convert("RGBA")
-    if best is None:
+        if image.width <= 1024 and image.height <= 1024:
+            found.append(image.convert("RGBA"))
+    if not found:
         raise ValueError("no picture inside")
-    return best
+    return found
 
 
 def game_icon(exe):
@@ -1659,10 +1669,10 @@ class GogWatch:
 
 
 class IconWatch:
-    """Some games give their window no picture, so the taskbar shows only a general symbol. This puts the game's own icon,
-    read from its .exe, on the window. Nothing on the disk is changed, and a window that has a picture is left alone."""
+    """Some games name no picture for their window. Wine then gives it a general symbol, a small white window. This puts the
+    game's own icon, read from its .exe, there. Nothing on the disk is changed, and a picture of the game is left alone."""
     def __init__(self, helper):
-        self.helper, self.next, self.windows = helper, 0, {}
+        self.helper, self.next, self.windows, self.symbols = helper, 0, {}, {}
 
     def look(self):
         now = time.monotonic()
@@ -1693,11 +1703,16 @@ class IconWatch:
         from Xlib import Xatom
         h = self.helper
         name = h.atom("_NET_WM_ICON")
+        pid = h.prop(w, "_NET_WM_PID")
         there = w.get_property(name, h.X.AnyPropertyType, 0, 2)    # only its size, a picture can be large
         if there and len(there.value) >= 2 and there.value[0] and there.value[1]:
-            return
+            wide, high = there.value
+            if there.bytes_after // 4 != wide * high or wide > 64 or high > 64:
+                return                                         # several sizes or a large one: never the general symbol
+            values = w.get_property(name, h.X.AnyPropertyType, 2, wide * high).value
+            if not pid or not self.general(pid[0], (wide, high), struct.pack(f"<{wide * high}I", *values)):
+                return
         if not k["data"]:
-            pid = h.prop(w, "_NET_WM_PID")
             program = windows_program(pid[0]) if pid else ""
             if not program or program in BACKGROUND or not switched_on("icons"):
                 k["open"] = False
@@ -1708,6 +1723,28 @@ class IconWatch:
             k["data"] = icon_data(game_icon(exe))
             log("taskbar icon for:", program)
         w.change_property(name, Xatom.CARDINAL, 32, k["data"])
+
+
+    def general(self, pid, size, raw):
+        """Is this Wine's own symbol for a program without an icon? Every Wine has it in its user32.dll."""
+        from PIL import Image, ImageChops
+        file = wine_file(pid, "drive_c/windows/system32/user32.dll")
+        if not file:
+            return False
+        if file not in self.symbols:
+            try:
+                self.symbols[file] = read_icons(file, 32512)   # IDI_APPLICATION
+            except ICON_ERRORS as e:
+                log("no general symbol in", file, "-", e)
+                self.symbols[file] = []
+        shown = Image.frombytes("RGBA", size, raw, "raw", "BGRA")
+        for symbol in self.symbols[file]:
+            if symbol.size == size:
+                # Colours of see-through points mean nothing. The rest may differ a little from being drawn.
+                difference = ImageChops.difference(*(Image.alpha_composite(Image.new("RGBA", size, (128, 128, 128, 255)), i) for i in (symbol, shown)))
+                if sum(n * times for band in difference.split() for n, times in enumerate(band.histogram())) < size[0] * size[1] * 12:
+                    return True
+        return False
 
 
 def icon_data(picture):

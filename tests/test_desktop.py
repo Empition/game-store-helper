@@ -132,6 +132,12 @@ while True:
         w.delete_property(self.d.intern_atom("_NET_WM_ICON")); self.d.sync(); time.sleep(1.8); self.assertEqual(self.icon("One")[1], icon, "a game can lose it again while it starts")
         w.change_property(self.d.intern_atom("_NET_WM_ICON"), 6, 32, [1, 1, 5]); self.d.sync(); time.sleep(1.8); self.assertEqual(self.icon("One")[1], [1, 1, 5], "its own picture wins")
     @unittest.skipIf("openbox" in os.environ.get("GSH_DESKTOP", ""), "Openbox puts its own general symbol on such windows")
+    def test_icon_wine_symbol(self):
+        """Wine's own white window counts as no picture. A small picture that only looks a little like it is the game's own."""
+        p, home = self.game("Games/White/White.exe"); os.makedirs(home + "/drive_c/windows/system32"); fake_exe.make(home + "/drive_c/windows/system32/user32.dll", (250, 250, 250), 32, number=32512)
+        atom = self.d.intern_atom("_NET_WM_ICON"); self.window(p, "Seven"); self.icon("Seven")[0].change_property(atom, 6, 32, [32, 32] + [0xfff9fafb] * 1024); self.d.sync(); time.sleep(3.2)
+        w, icon = self.icon("Seven"); self.assertEqual(icon[:2], [128, 128]); own = [32, 32] + [0xffe0e0f0] * 1024; w.change_property(atom, 6, 32, own); self.d.sync(); time.sleep(1.8); self.assertEqual(self.icon("Seven")[1], own)
+    @unittest.skipIf("openbox" in os.environ.get("GSH_DESKTOP", ""), "Openbox puts its own general symbol on such windows")
     def test_icon_letters_and_options(self):
         p, _ = self.game("Games/My Game/Game.exe", start='"c:\\GAMES\\my game\\game.exe" -epicapp=1'); self.window(p, "Two"); time.sleep(3.2); self.assertTrue(self.icon("Two")[1])
     @unittest.skipIf("openbox" in os.environ.get("GSH_DESKTOP", ""), "Openbox puts its own general symbol on such windows")
