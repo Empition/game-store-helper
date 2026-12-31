@@ -4,7 +4,7 @@ import os, subprocess, sys, tempfile, time, unittest
 from Xlib import X, display
 from Xlib.ext import xtest
 from PIL import Image
-HERE = os.path.dirname(os.path.abspath(__file__)); PROGRAM = os.path.join(HERE, "..", "game-store-helper")
+HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE); import fake_exe; PROGRAM = os.path.join(HERE, "..", "game-store-helper")
 RED, GREEN, WALL = (200, 60, 40), (40, 170, 90), (90, 120, 60)
 EPIC, GOG = "epicgameslauncher.exe", "gog galaxy notifications renderer.exe"
 
@@ -110,6 +110,42 @@ while True:
         fake = subprocess.Popen(["bash", "-c", r"exec -a 'C:\Program Files\EA\EADesktop.exe' sleep 60"])
         try: self.store("--cls", "steam_app_123", "--pid", str(fake.pid), "--managed", "--skip", "--at", self.corner()); self.check_message()
         finally: fake.kill(); fake.wait()
+    def game(self, path, exe=True, start=None, **more):
+        """A pretend game: a file in a Wine folder, a process that was started from it, and a window."""
+        home = tempfile.mkdtemp(dir=self.tmp.name); real = f"{home}/drive_c/{path}"; os.makedirs(os.path.dirname(real)); os.makedirs(home + "/dosdevices"); os.symlink("../drive_c", home + "/dosdevices/c:")
+        if exe: fake_exe.make(real, **more)
+        else:
+            with open(real, "wb") as f: f.write(b"MZ nothing in here")
+        p = subprocess.Popen(["bash", "-c", 'exec -a "$0" sleep 60', start or "C:\\" + path.replace("/", "\\")], env=dict(os.environ, WINEPREFIX=home))
+        self.addCleanup(lambda: (p.kill(), p.wait())); return p, home
+    def icon(self, title):
+        for n in self.root.get_full_property(self.d.intern_atom("_NET_CLIENT_LIST"), X.AnyPropertyType).value:
+            w = self.d.create_resource_object("window", n); name = w.get_full_property(self.d.intern_atom("_NET_WM_NAME"), X.AnyPropertyType)
+            if (name.value.decode() if name else w.get_wm_name()) == title:
+                v = w.get_full_property(self.d.intern_atom("_NET_WM_ICON"), X.AnyPropertyType); return w, list(v.value) if v else None
+        self.fail("no window " + title)
+    def window(self, p, title): return self.store("--cls", "game.exe", "--title", title, "--managed", "--pid", str(p.pid), "--at", "300,200,440,300")
+    @unittest.skipIf("openbox" in os.environ.get("GSH_DESKTOP", ""), "Openbox puts its own general symbol on such windows")
+    def test_icon(self):
+        p, _ = self.game("Games/My Game/Game.exe"); self.window(p, "One"); time.sleep(3.2); w, icon = self.icon("One")
+        self.assertEqual(icon[:2], [128, 128]); self.assertEqual(icon[2 + 64 * 128 + 64], 0xffc83c28); at = 2 + 128 * 128; self.assertEqual(icon[at:at + 2], [64, 64]); self.assertEqual(len(icon), sum(n * n + 2 for n in (128, 64, 48, 32, 16)))
+        w.delete_property(self.d.intern_atom("_NET_WM_ICON")); self.d.sync(); time.sleep(1.8); self.assertEqual(self.icon("One")[1], icon, "a game can lose it again while it starts")
+        w.change_property(self.d.intern_atom("_NET_WM_ICON"), 6, 32, [1, 1, 5]); self.d.sync(); time.sleep(1.8); self.assertEqual(self.icon("One")[1], [1, 1, 5], "its own picture wins")
+    @unittest.skipIf("openbox" in os.environ.get("GSH_DESKTOP", ""), "Openbox puts its own general symbol on such windows")
+    def test_icon_letters_and_options(self):
+        p, _ = self.game("Games/My Game/Game.exe", start='"c:\\GAMES\\my game\\game.exe" -epicapp=1'); self.window(p, "Two"); time.sleep(3.2); self.assertTrue(self.icon("Two")[1])
+    @unittest.skipIf("openbox" in os.environ.get("GSH_DESKTOP", ""), "Openbox puts its own general symbol on such windows")
+    def test_icon_unreal(self):
+        p, home = self.game("Games/Wizard/Phoenix/Binaries/Win64/Wizard-Win64-Shipping.exe", exe=False); fake_exe.make(home + "/drive_c/Games/Wizard/Wizard.exe", (1, 2, 3)); self.window(p, "Three"); time.sleep(3.2)
+        self.assertEqual(self.icon("Three")[1][2], 0xff010203)
+    @unittest.skipIf("openbox" in os.environ.get("GSH_DESKTOP", ""), "Openbox puts its own general symbol on such windows")
+    def test_icon_none(self):
+        p, _ = self.game("Games/Old/Old.exe", exe=False); self.window(p, "Four"); q = subprocess.Popen(["sleep", "60"]); self.addCleanup(lambda: (q.kill(), q.wait())); self.window(q, "Five"); time.sleep(3.2)
+        self.assertIsNone(self.icon("Four")[1]); self.assertIsNone(self.icon("Five")[1], "a Linux program")
+    @unittest.skipIf("openbox" in os.environ.get("GSH_DESKTOP", ""), "Openbox puts its own general symbol on such windows")
+    def test_icon_switched_off(self):
+        go = lambda *a: subprocess.run([sys.executable, PROGRAM, "icons", *a], env=self.env, check=True, stdout=subprocess.PIPE, text=True).stdout
+        self.assertIn("stay as they are", go("off")); p, _ = self.game("Games/Off/Off.exe"); self.window(p, "Six"); time.sleep(3.2); self.assertIsNone(self.icon("Six")[1]); self.assertIn("get their own icon", go("on"))
     def test_no_flash(self):
         p = subprocess.Popen([sys.executable, HERE + "/fake_store.py", "--cls", GOG, "--card", "", "--at", self.corner()], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         black = n = 0; end = time.monotonic() + 1.5

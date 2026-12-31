@@ -3,6 +3,8 @@
 import importlib.machinery, importlib.util, os, subprocess, sys, tempfile, time, unittest
 from unittest import mock
 from PIL import Image, ImageDraw
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import fake_exe
 PROGRAM = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "game-store-helper")
 sys.dont_write_bytecode = True
 loader = importlib.machinery.SourceFileLoader("gsh", PROGRAM)
@@ -30,6 +32,28 @@ class Picture(unittest.TestCase):
         mask = gsh.make_shape(*gsh.find_messages(im)); self.assertEqual(mask.crop((24, 960, 514, 1076)).getextrema(), (255, 255))
     def test_frame(self):
         self.assertTrue(gsh.black_frame(picture((24, 960, 513, 1075)))); self.assertFalse(gsh.black_frame(picture((0, 0, 552, 1120)))); self.assertFalse(gsh.black_frame(Image.new("RGB", (5, 5))))
+
+class Icons(unittest.TestCase):
+    def test_read(self):
+        with tempfile.TemporaryDirectory() as t:
+            exe = t + "/a.exe"; fake_exe.make(exe, (1, 2, 3), 128); im = gsh.read_icon(exe); self.assertEqual((im.size, im.getpixel((5, 5))), ((128, 128), (1, 2, 3, 255)))
+            gsh.program_icon(exe, t + "/x/a.png"); self.assertEqual(Image.open(t + "/x/a.png").size, (128, 128))
+    def test_damaged(self):
+        """Damaged files must give a plain refusal, never a crash or an endless loop."""
+        import random
+        rnd = random.Random(7)
+        with tempfile.TemporaryDirectory() as t:
+            fake_exe.make(t + "/a.exe", size=32); good = open(t + "/a.exe", "rb").read(); refused = 0
+            for i in range(3000):
+                bad = bytearray(good)
+                for _ in range(rnd.randint(1, 6)): bad[rnd.choice((rnd.randrange(128, 440), rnd.randrange(1024, 1400), rnd.randrange(len(bad))))] = rnd.randrange(256)
+                if i % 5 == 0: del bad[rnd.randrange(len(bad)):]
+                try: gsh.icon_in(bytes(bad))
+                except gsh.ICON_ERRORS: refused += 1
+            self.assertGreater(refused, 300)
+            open(t + "/e.exe", "wb").close(); self.assertRaises(ValueError, gsh.read_icon, t + "/e.exe")
+    def test_wide(self):
+        d = gsh.icon_data(Image.new("RGBA", (300, 100), (9, 9, 9, 255))); self.assertEqual(d[2], 0); self.assertEqual(d[2 + 64 * 128 + 64], 0xff090909)
 
 class Settings(unittest.TestCase):
     def setUp(self):

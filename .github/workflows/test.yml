@@ -5,7 +5,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y python3-xlib python3-pil python3-yaml pyflakes3 shellcheck xvfb dbus-daemon openbox picom xfwm4 mutter

@@ -6,7 +6,7 @@ try() { # name, command line
   n=$((n + 1)); echo "== $1"; ran=$((ran + 1))
   Xvfb ":$n" -screen 0 1600x1000x24 +extension Composite >/dev/null 2>&1 & x=$!
   sleep 1
-  if GSH_DESKTOP="$1" DISPLAY=:$n XDG_SESSION_TYPE=x11 timeout -k 5 150 dbus-run-session -- bash -c "($2) >/tmp/gsh-wm-$n.log 2>&1 & sleep 4; $PY test_desktop.py $TESTS" 2>&1 | tee /tmp/gsh-test-$n.log; test "${PIPESTATUS[0]}" = 0; then echo "   $1: OK"; else echo "   $1: FAILED"; bad=1; fi
+  if GSH_DESKTOP="$1" DISPLAY=:$n XDG_SESSION_TYPE=x11 timeout -k 5 240 dbus-run-session -- bash -c "($2) >/tmp/gsh-wm-$n.log 2>&1 & sleep 4; $PY test_desktop.py $TESTS" 2>&1 | tee /tmp/gsh-test-$n.log; test "${PIPESTATUS[0]}" = 0; then echo "   $1: OK"; else echo "   $1: FAILED"; bad=1; fi
   kill $x; wait $x 2>/dev/null
 }
 want() { command -v "$1" >/dev/null && { [ -z "$ONLY" ] || [ "$ONLY" = "$1" ]; }; }

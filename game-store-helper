@@ -6,6 +6,7 @@
 1. It installs a store with settings that were tested, or repairs a store that is already in Lutris:
    sharp text, working game installations, no needless background programs.
 2. It removes the black box around the pop-up messages of the stores.
+3. It gives games their picture in the taskbar, if the desktop shows only a general symbol for them.
 
 Why the black box happens: a store draws its message in a large see-through window. Wine and Proton lose
 the transparency of some of these windows, so the empty part turns black and covers your screen.
@@ -22,6 +23,7 @@ import glob
 import hashlib
 import io
 import json
+import mmap
 import os
 import re
 import shlex
@@ -36,7 +38,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 NAME = "game-store-helper"
 HOME = os.path.expanduser("~")
 CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), NAME)
@@ -202,15 +204,50 @@ def load_stores():
     return stores
 
 
-def windows_program(pid):
-    """Name of the Windows program behind a Linux process number, for example upc.exe."""
+def windows_path(pid):
+    """The Windows program behind a Linux process number as it was started, for example C:\\Games\\Game.exe."""
     try:
         with open(f"/proc/{int(pid)}/cmdline", "rb") as f:
-            first = f.read(4096).split(b"\0")[0].decode("utf-8", "replace")
+            first = f.read(4096).split(b"\0")[0].decode("utf-8", "surrogateescape")
     except (OSError, ValueError, TypeError):
         return ""
     match = re.match(r'"?(.*?\.exe)(?=$|[\s"])', first, re.IGNORECASE)   # options can follow in the same text
-    return re.split(r"[\\/]", match.group(1))[-1].lower() if match else ""
+    return match.group(1) if match else ""
+
+
+def windows_program(pid):
+    """Only its name, for example upc.exe."""
+    return re.split(r"[\\/]", windows_path(pid))[-1].lower()
+
+
+def program_file(pid):
+    """Where this Windows program is on the disk, or None."""
+    path = re.sub(r"^[\\/]{2}\?[\\/]", "", windows_path(pid)).replace("\\", "/")
+    if not path:
+        return None
+    bases = [f"/proc/{pid}/cwd"]                               # started by its name only
+    if re.match("[A-Za-z]:/", path):
+        try:
+            with open(f"/proc/{pid}/environ", "rb") as f:
+                m = re.search(rb"(?:^|\0)WINEPREFIX=([^\0]+)", f.read())
+        except OSError:
+            return None
+        prefix = os.fsdecode(m.group(1)) if m else os.path.join(HOME, ".wine")
+        bases = [os.path.join(prefix, sub, "dosdevices", path[:2].lower()) for sub in ("", "pfx")]
+        path = path[3:]
+    elif path.startswith("/"):
+        bases = ["/"]
+    for place in bases:
+        for part in filter(None, path.split("/")):             # Windows does not care about large and small letters
+            if not os.path.exists(os.path.join(place, part)):
+                try:
+                    part = next((n for n in os.listdir(place) if n.lower() == part.lower()), part)
+                except OSError:
+                    break
+            place = os.path.join(place, part)
+        if place.lower().endswith(".exe") and os.path.isfile(place):
+            return place
+    return None
 
 
 # ------------------------------------------------------------------ the picture
@@ -597,9 +634,10 @@ class Helper:
         import select
         from Xlib import X
         busy = False
-        gog = GogWatch()
+        gog, icons = GogWatch(), IconWatch(self)
         while not self.stop:
             gog.look()
+            icons.look()
             self.d.flush()
             wait = (FAST if busy else SLOW) / 1000
             if not self.d.pending_events():
@@ -738,7 +776,8 @@ def cmd_status(_):
     parts = missing_parts()
     say("  Missing parts:     ", install_hint(parts) if parts else "none")
     say("  Stores:            ", ", ".join(load_stores()))
-    say("  GOG updates:       ", "a stuck update is repaired automatically" if automatic() else f"not automatic (by hand: {NAME} repair gog)")
+    say("  GOG updates:       ", "a stuck update is repaired automatically" if switched_on("automatic") else f"not automatic (by hand: {NAME} repair gog)")
+    say("  Taskbar icons:     ", "a game without a picture gets its own icon" if switched_on("icons") else f"switched off ({NAME} icons on)")
     say("  Your settings:     ", CONFIG if os.path.exists(CONFIG) else "none")
     if os.path.exists(LOG):
         with open(LOG, encoding="utf-8", errors="replace") as f:
@@ -1102,11 +1141,14 @@ def set_games_folder(key, prefix):
         return False
 
 
-def program_icon(exe, target):
-    """Copies the largest picture of the program's own icon."""
+def read_icon(exe):
+    """The largest picture of a program's own icon."""
+    with open(exe, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as d:    # a game can have hundreds of MB
+        return icon_in(d)
+
+
+def icon_in(d):
     from PIL import Image
-    with open(exe, "rb") as f:
-        d = f.read()
     u = lambda kind, at: struct.unpack_from("<" + kind, d, at)
     pe = u("I", 60)[0]
     count, optional = u("H", pe + 6)[0], u("H", pe + 20)[0]
@@ -1125,8 +1167,9 @@ def program_icon(exe, target):
         return [u("II", base + at + 16 + 8 * i) for i in range(a + b)]
 
     def leaf(at):
-        while at & 0x80000000:
-            at = entries(at & 0x7fffffff)[0][1]
+        for _ in range(4):                                     # a damaged file must not lead us in a circle
+            if at & 0x80000000:
+                at = entries(at & 0x7fffffff)[0][1]
         address, size = u("II", base + at)
         return d[where(address):where(address) + size]
     kinds = dict(entries(0))
@@ -1136,11 +1179,35 @@ def program_icon(exe, target):
     for i in range(struct.unpack_from("<H", group, 4)[0]):
         e = group[6 + 14 * i:20 + 14 * i]
         data = struct.pack("<HHH", 0, 1, 1) + e[:12] + struct.pack("<I", 22) + leaf(icons[struct.unpack_from("<H", e, 12)[0]])
-        image = Image.open(io.BytesIO(data)).convert("RGBA")
-        if best is None or image.width > best.width:
-            best = image
+        image = Image.open(io.BytesIO(data))
+        if image.width <= 1024 and image.height <= 1024 and (best is None or image.width > best.width):
+            best = image.convert("RGBA")
+    if best is None:
+        raise ValueError("no picture inside")
+    return best
+
+
+def game_icon(exe):
+    """The icon of a game. With some games only the small starter beside it has one (Unreal Engine: Game/Binaries/Win64/Game.exe)."""
+    try:
+        return read_icon(exe)
+    except ICON_ERRORS as e:
+        folder, inner = os.path.split(os.path.dirname(exe))
+        if inner.lower() not in ("win64", "win32") or os.path.basename(folder).lower() != "binaries":
+            raise ValueError(e) from e
+    name = re.sub(r"-win(64|32)-shipping$", "", os.path.basename(exe)[:-4].lower())
+    top = os.path.dirname(os.path.dirname(folder))
+    for other in sorted(os.listdir(top)):
+        if other.lower() == name + ".exe":
+            return read_icon(os.path.join(top, other))
+    raise ValueError("no picture inside")
+
+
+def program_icon(exe, target):
+    """Copies this picture into a file."""
+    picture = read_icon(exe)
     os.makedirs(os.path.dirname(target), exist_ok=True)
-    best.save(target)
+    picture.save(target)
 
 
 def menu_entry(key, prefix):
@@ -1545,12 +1612,12 @@ def finish_update(prefix):
     return len(ready)
 
 
-def automatic():
-    """Whether a stuck update is repaired without being asked. The user can switch it off."""
+def switched_on(name):
+    """Whether the user has left something automatic on: "automatic" (updates of GOG) or "icons"."""
     ini = configparser.ConfigParser(interpolation=None, strict=False)
     try:
         ini.read(CONFIG, encoding="utf-8")
-        return ini.get(SETTINGS, "automatic", fallback="yes").strip().lower() not in ("no", "off", "false", "0")
+        return ini.get(SETTINGS, name, fallback="yes").strip().lower() not in ("no", "off", "false", "0")
     except (configparser.Error, UnicodeDecodeError):
         return True
 
@@ -1581,7 +1648,7 @@ class GogWatch:
                 if not unfinished_update(prefix):
                     self.seen[prefix] = times
                     self.seen.pop(prefix + " again", None)
-                elif automatic():
+                elif switched_on("automatic"):
                     self.seen[prefix], self.seen[prefix + " again"] = times, now + 3600    # after a failure: once per hour
                     self.repair = subprocess.Popen([sys.executable, os.path.realpath(__file__), "auto", "now"], cwd="/", start_new_session=True,
                                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -1589,6 +1656,75 @@ class GogWatch:
         except Exception as e:                                 # the messages of the stores are more important
             log("cannot look after GOG Galaxy:", e)
             self.next = now + 600
+
+
+class IconWatch:
+    """Some games give their window no picture, so the taskbar shows only a general symbol. This puts the game's own icon,
+    read from its .exe, on the window. Nothing on the disk is changed, and a window that has a picture is left alone."""
+    def __init__(self, helper):
+        self.helper, self.next, self.windows = helper, 0, {}
+
+    def look(self):
+        now = time.monotonic()
+        if now < self.next:
+            return
+        self.next = now + 1
+        from Xlib import error
+        h = self.helper
+        try:
+            present = h.prop(h.root, "_NET_CLIENT_LIST")
+        except (error.XError, AttributeError):
+            return
+        self.windows = {n: k for n, k in self.windows.items() if n in present}
+        for number in present:
+            # First seen, still to do. The game gets two seconds to bring a picture of its own.
+            k = self.windows.setdefault(number, {"since": now, "open": True, "data": None})
+            if not k["open"] or now < k["since"] + 2:
+                continue
+            try:
+                self.repair(h.d.create_resource_object("window", number), k)
+            except (error.XError, AttributeError, *ICON_ERRORS) as e:
+                k["open"] = False
+                log("no taskbar icon:", type(e).__name__, e)
+            if now > k["since"] + 120:                         # a picture can be lost again while a game starts, later it is not
+                k["open"] = False
+
+    def repair(self, w, k):
+        from Xlib import Xatom
+        h = self.helper
+        name = h.atom("_NET_WM_ICON")
+        there = w.get_property(name, h.X.AnyPropertyType, 0, 2)    # only its size, a picture can be large
+        if there and len(there.value) >= 2 and there.value[0] and there.value[1]:
+            return
+        if not k["data"]:
+            pid = h.prop(w, "_NET_WM_PID")
+            program = windows_program(pid[0]) if pid else ""
+            if not program or program in BACKGROUND or not switched_on("icons"):
+                k["open"] = False
+                return
+            exe = program_file(pid[0])
+            if not exe:
+                raise ValueError("cannot find " + program)
+            k["data"] = icon_data(game_icon(exe))
+            log("taskbar icon for:", program)
+        w.change_property(name, Xatom.CARDINAL, 32, k["data"])
+
+
+def icon_data(picture):
+    """A picture as desktops want it: width, height, and one number for each point. In several sizes."""
+    from PIL import Image
+    data = []
+    for size in (128, 64, 48, 32, 16):
+        small = Image.new("RGBA", (size, size))
+        copy = picture.copy()
+        if max(copy.size) < size:
+            copy = copy.resize([max(1, n * size // max(copy.size)) for n in copy.size], Image.LANCZOS)
+        copy.thumbnail((size, size), Image.LANCZOS)
+        small.paste(copy, ((size - copy.width) // 2, (size - copy.height) // 2))
+        red, green, blue, alpha = small.split()
+        raw = Image.merge("RGBA", (blue, green, red, alpha)).tobytes()
+        data += [size, size, *struct.unpack(f"<{size * size}I", raw)]
+    return data
 
 
 def gog_games(prefix):
@@ -1712,6 +1848,23 @@ def repair_gog_now(prefix):
     notice(*done)
 
 
+def switch(name, on):
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    ini = configparser.ConfigParser(interpolation=None, strict=False)
+    ini.read(CONFIG, encoding="utf-8")
+    if not ini.has_section(SETTINGS):
+        ini.add_section(SETTINGS)
+    ini[SETTINGS][name] = "yes" if on else "no"
+    with open(CONFIG, "w", encoding="utf-8") as f:
+        ini.write(f)
+
+
+def cmd_icons(a):
+    if a.what:
+        switch("icons", a.what == "on")
+    say("Games without a picture in the taskbar " + (f"get their own icon. Switch it off: {NAME} icons off" if switched_on("icons") else f"stay as they are. Switch it on: {NAME} icons on"))
+
+
 def cmd_auto(a):
     if a.what == "now":                                        # started by GogWatch
         os.makedirs(RUNTIME, exist_ok=True)
@@ -1724,17 +1877,11 @@ def cmd_auto(a):
                 repair_gog_now(prefix)
         return
     if a.what:
-        os.makedirs(CONFIG_DIR, exist_ok=True)
-        ini = configparser.ConfigParser(interpolation=None, strict=False)
-        ini.read(CONFIG, encoding="utf-8")
-        if not ini.has_section(SETTINGS):
-            ini.add_section(SETTINGS)
-        ini[SETTINGS]["automatic"] = "yes" if a.what == "on" else "no"
-        with open(CONFIG, "w", encoding="utf-8") as f:
-            ini.write(f)
-    say("A stuck update of GOG Galaxy is repaired " + (f"automatically. Switch it off: {NAME} auto off" if automatic() else f"only when you type: {NAME} repair gog"))
+        switch("automatic", a.what == "on")
+    say("A stuck update of GOG Galaxy is repaired " + (f"automatically. Switch it off: {NAME} auto off" if switched_on("automatic") else f"only when you type: {NAME} repair gog"))
 
 
+ICON_ERRORS = (OSError, ValueError, KeyError, TypeError, IndexError, struct.error, SyntaxError)
 UPDATE_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, zipfile.BadZipFile)
 
 
@@ -1870,6 +2017,9 @@ def main():
     c = sub.add_parser("auto", help="repair stuck updates of GOG automatically: on or off")
     c.add_argument("what", nargs="?", choices=("on", "off", "now"), metavar="on|off")
     c.set_defaults(do=cmd_auto)
+    c = sub.add_parser("icons", help="give games their picture in the taskbar: on or off")
+    c.add_argument("what", nargs="?", choices=("on", "off"), metavar="on|off")
+    c.set_defaults(do=cmd_icons)
     sub.add_parser("undo", help="take back what repair changed").set_defaults(do=cmd_undo)
     c = sub.add_parser("test", help="show a test message")
     c.add_argument("--seconds", type=int, default=20)
