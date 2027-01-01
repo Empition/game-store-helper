@@ -15,6 +15,7 @@
 - **Games with their own picture in the taskbar**, also when Linux shows only a small white window for them. It works by itself, for any store.
 - **An Epic icon that works.** A double-click on the icon next to the clock opens the Epic window again, a right-click opens its menu.
 - **Stores that do not eat your memory.** A store that only sits next to the clock is squeezed. On our PC: EA app 2,370 to 57 MB, Ubisoft Connect 1,683 to 52 MB, Epic 832 to 46 MB, GOG Galaxy 675 to 36 MB. The compressed copy needs some room too, for Epic about 100 MB. It still opens at once. Your games are never squeezed.
+- **Shortcuts that work every time.** GOG no longer ends right after its start, and with `shortcuts on` a second click on a shortcut from Lutris shows the store instead of starting it twice.
 - **Menus in the right place**, also with several screens of any size.
 - **No more black box** around the messages of your stores. The message stays, and you can click it.
 - **Your own files are safe.** It needs no administrator rights and does not change your games. One exception: old DOS games from GOG with a black picture get one line changed in their settings file, and you can undo it.
@@ -142,6 +143,7 @@ game-store-helper icons [on | off]         give games their picture in the taskb
 game-store-helper tray [on | off]          make Epic's icon next to the clock react to clicks (on at the beginning)
 game-store-helper screens [on | off]       menus open where they belong, with several screens (on at the beginning)
 game-store-helper shrink [on | off]        a store next to the clock uses less memory (on at the beginning)
+game-store-helper shortcuts [on | off]     shortcuts of Lutris start through the helper (off at the beginning)
 game-store-helper undo                    take back what repair changed
 game-store-helper test                    show a test message
 game-store-helper status                  the message helper: is it running, how many messages were repaired

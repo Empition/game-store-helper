@@ -41,7 +41,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 NAME = "game-store-helper"
 HOME = os.path.expanduser("~")
 CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), NAME)
@@ -127,6 +127,7 @@ STORE_PARTS = {"epicwebhelper.exe", "uplaywebcore.exe", "upcelevationservice.exe
                "ealocalhostsvc.exe", "socialclubhelper.exe", "cefsharp.browsersubprocess.exe", "wgc_renderer_host.exe"} | GOG_OWN - {"python.exe"}
 IDLE = float(os.environ.get("GSH_IDLE") or 30)     # seconds without a window and without work until a store is squeezed
 SETTINGS = "settings"  # the section of config.ini that is not a store
+LAUNCH_WAIT = 30    # seconds. So long a second click on a shortcut is not a second start
 PAUSE = float(os.environ.get("GSH_PAUSE") or 5)    # seconds. The tests use a shorter one
 CONNECTIONS = 256    # so many windows connections an X11 desktop allows, all programs together
 CROWDED = 170        # above this one more store can be too much
@@ -935,6 +936,7 @@ def desktop_quote(path):
 
 def cmd_uninstall(_):
     stop()
+    change_shortcuts(False)                                    # without the helper they would do nothing
     folder = os.path.dirname(os.path.realpath(COMMAND)) if os.path.islink(COMMAND) else DATA_DIR
     for path in (AUTOSTART, os.path.join(folder, NAME)):
         if os.path.isfile(path):
@@ -1387,6 +1389,8 @@ def cmd_open(a):
         proton = newest_proton()
     env = store_env(key, entry["prefix"], proton)
     if key == "gog":
+        if not prefix_processes(entry["prefix"]):
+            clear_gog_locks(entry["prefix"])
         for name in repair_dos_games():
             log("old DOS game repaired:", name)
         if unfinished_update(entry["prefix"]) and not prefix_processes(entry["prefix"]):
@@ -1397,6 +1401,169 @@ def cmd_open(a):
             except UPDATE_ERRORS as e:                         # GOG works without it, so it opens anyway
                 log("update not finished:", e)
     os.execvpe(need_umu(), [need_umu(), exe, *r.get("start", [])], env)
+
+
+def gog_locks(prefix):
+    """GOG Galaxy writes its process number into a file and leaves it there when it ends. Wine often gives the next GOG the same
+    number. Then GOG finds itself in that file, thinks that it is already open, and ends without a word. Games do not start either."""
+    return glob.glob(os.path.join(glob.escape(prefix), "drive_c", GOG_DATA, "lock-files", "*.lock"))
+
+
+def clear_gog_locks(prefix):
+    """Only when nothing of this GOG is running."""
+    for path in gog_locks(prefix):
+        try:
+            os.remove(path)
+        except OSError:
+            return False
+    return True
+
+
+# -- shortcuts of Lutris
+def lutris_entry(number):
+    """(name, settings) of an entry of Lutris, or None."""
+    import yaml
+    for base in lutris_folders():
+        try:
+            db = sqlite3.connect(f"file:{urllib.parse.quote(os.path.join(base, 'pga.db'))}?mode=ro", uri=True, timeout=5)
+            try:
+                row = db.execute("SELECT name, configpath FROM games WHERE id = ?", (number,)).fetchone()
+            finally:
+                db.close()
+            if row and row[1]:
+                with open(os.path.join(base, "games", row[1] + ".yml"), encoding="utf-8") as f:
+                    return row[0], yaml.safe_load(f)
+        except (OSError, ValueError, sqlite3.Error, yaml.YAMLError):
+            continue
+    return None
+
+
+def bus(*words):
+    """Asks a program on the desktop's message bus. Returns the answer as a text, or ""."""
+    try:
+        done = subprocess.run(["busctl", "--user", "--auto-start=no", *words], capture_output=True, text=True, timeout=3)
+        return done.stdout if done.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def bring_up(pids, name):
+    """Shows a program that is already open: its window, or else a double-click on its icon next to the clock. False if it has neither."""
+    try:
+        from Xlib import X, display
+        from Xlib.protocol import event
+        d = display.Display()
+        root, atom = d.screen().root, d.intern_atom
+        value = root.get_full_property(atom("_NET_CLIENT_LIST"), X.AnyPropertyType)
+        for number in reversed(value.value if value else []):
+            w = d.create_resource_object("window", number)
+            pid = w.get_full_property(atom("_NET_WM_PID"), X.AnyPropertyType)
+            if pid and pid.value[0] in pids:
+                root.send_event(event.ClientMessage(window=w, client_type=atom("_NET_ACTIVE_WINDOW"), data=(32, [2, X.CurrentTime, 0, 0, 0])),
+                                event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
+                d.sync()
+                return True
+    except Exception as e:                                     # no X11: then the icon is tried
+        log("no window list:", type(e).__name__, e)
+    watcher = ("org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher", "org.kde.StatusNotifierWatcher")
+    for item in re.findall(r'"([^"]+)"', bus("get-property", *watcher, "RegisteredStatusNotifierItems")):
+        place, _, path = item.partition("/")
+        path = "/" + (path or "StatusNotifierItem")
+        owner = re.search(r"\d+", bus("call", "org.freedesktop.DBus", "/", "org.freedesktop.DBus", "GetConnectionUnixProcessID", "s", place))
+        title = bus("get-property", place, path, "org.kde.StatusNotifierItem", "Title")
+        if owner and int(owner[0]) in pids or name.lower() in title.lower():
+            for _ in range(2):
+                bus("call", place, path, "org.kde.StatusNotifierItem", "Activate", "ii", "0", "0")
+            return True
+    return False
+
+
+def cmd_launch(a):
+    """Started by a shortcut instead of Lutris. A store needs up to 20 seconds until it shows something. Whoever clicks again in that
+    time starts it twice, and the second start can spoil the first."""
+    number = re.fullmatch(r"(?:lutris:rungameid/)?(\d+)", a.entry)
+    if not number:
+        sys.exit("This is not an entry of Lutris: " + a.entry)
+    start = ["env", "LUTRIS_SKIP_INIT=1", "lutris", "lutris:rungameid/" + number[1]]
+    try:
+        found = lutris_entry(int(number[1]))
+    except ImportError:
+        found = None
+    if found:
+        name, data = found
+        game = data.get("game") if isinstance(data.get("game"), dict) else {}
+        prefix, program = str(game.get("prefix") or ""), os.path.basename(str(game.get("exe") or "")).lower()
+        words = str(game.get("args") or "").lower()
+        is_store = program in {n for s in STORES.values() for n in s["programs"]} | {os.path.basename(e).lower() for r in RECIPES.values() for e in r["exe"]} \
+            and "rungame" not in words and "://" not in words
+        os.makedirs(RUNTIME, exist_ok=True)
+        mark = os.path.join(RUNTIME, f"{NAME}-launch-{number[1]}")
+        with open(os.open(mark, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "r+", encoding="ascii") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            before = f.read().strip()
+            if before.isdigit() and 0 <= time.time() - int(before) < LAUNCH_WAIT and (not prefix or prefix_processes(prefix) or time.time() - int(before) < 5):
+                running = prefix_processes(prefix) if prefix and is_store else {}
+                if not (running and bring_up(running, name)):
+                    notice(f"{name} is already starting", "Please wait a moment, it can take up to 30 seconds.")
+                return
+            running = prefix_processes(prefix) if prefix else {}
+            store = {pid for pid, n in running.items() if n and n not in BACKGROUND and any(n in s["programs"] for s in STORES.values())}
+            if is_store and store:
+                if bring_up(running, name):
+                    return
+                if not program.startswith("galaxy"):
+                    notice(f"{name} is open, but shows no window", "Close it with the system monitor and try again.")
+                    return
+                notice(f"{name} is open, but shows no window", "It is closed and opened again now.")
+                if not close_gog(prefix):
+                    notice(f"{name} could not be closed", "Is one of its games still open?")
+                    return
+                running = {}
+            if program.startswith("galaxy") and prefix and not running:
+                clear_gog_locks(prefix)
+            f.seek(0)
+            f.truncate()
+            f.write(str(int(time.time())))
+        notice(f"{name} is starting", "It can take up to 30 seconds until you see it.")
+    os.execvp(start[0], start)
+
+
+def shortcut_files():
+    """Shortcuts of Lutris on the desktop and in the start menu."""
+    data = os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local/share")
+    desktop = ""
+    if shutil.which("xdg-user-dir"):
+        desktop = subprocess.run(["xdg-user-dir", "DESKTOP"], capture_output=True, text=True, check=False).stdout.strip()
+    for folder in {desktop or os.path.join(HOME, "Desktop"), os.path.join(data, "applications")}:
+        for path in sorted(glob.glob(os.path.join(glob.escape(folder), "*.desktop"))):
+            if not os.path.islink(path) and os.access(path, os.W_OK):
+                yield path
+
+
+def change_shortcuts(on):
+    """on: True, False, or None = only count. Returns (how many start through the helper, how many were changed now)."""
+    ours = f'"{os.path.join(HOME, ".local/bin", NAME)}" launch '
+    lutris = "env LUTRIS_SKIP_INIT=1 lutris "
+    count = there = 0
+    for path in shortcut_files():
+        with open(path, encoding="utf-8", errors="surrogateescape") as f:
+            text = f.read()
+        new = re.sub(r"(?m)^Exec=(?:env LUTRIS_SKIP_INIT=1 )?lutris (lutris:rungameid/\d+)[ \t]*$", lambda m: "Exec=" + ours + m[1], text) if on else \
+            re.sub(r"(?m)^Exec=" + re.escape(ours) + r"(lutris:rungameid/\d+)[ \t]*$", lambda m: "Exec=" + lutris + m[1], text) if on is False else text
+        if new != text:
+            mode = os.stat(path).st_mode
+            with open(path + ".new", "w", encoding="utf-8", errors="surrogateescape") as f:
+                f.write(new)
+            os.chmod(path + ".new", mode)
+            os.replace(path + ".new", path)
+            count += 1
+        there += ours in new
+    return there, count
+
+
+def cmd_shortcuts(a):
+    there, count = change_shortcuts({"on": True, "off": False}.get(a.what))
+    say(f"{there} shortcuts of Lutris start through the helper." + (f" Changed now: {count}." if a.what else f" Change it: {NAME} shortcuts on | off"))
 
 
 # -- stores that are in Lutris
@@ -1658,7 +1825,7 @@ class GogWatch:
     repair as a program of its own (cmd_auto). Usually it only compares the time of one file."""
     def __init__(self):
         self.next = time.monotonic() + 5
-        self.folders, self.folders_until, self.seen, self.repair = [], 0, {}, None
+        self.folders, self.folders_until, self.seen, self.repair, self.running = [], 0, {}, None, {}
 
     def look(self):
         now = time.monotonic()
@@ -1671,6 +1838,7 @@ class GogWatch:
             if now >= self.folders_until:                      # a new store is found after a few minutes
                 self.folders, self.folders_until = list(gog_prefixes()), now + 300
             for prefix in self.folders:
+                self.clear_lock(prefix)
                 data = os.path.join(prefix, "drive_c", GOG_DATA)
                 times = [os.stat(p).st_mtime_ns if os.path.exists(p) else 0
                          for p in (os.path.join(data, "logs/GalaxyUpdater-Normal.log"), os.path.join(data, "selfupdate.json"))]
@@ -1687,6 +1855,15 @@ class GogWatch:
         except Exception as e:                                 # the messages of the stores are more important
             log("cannot look after GOG Galaxy:", e)
             self.next = now + 600
+
+
+    def clear_lock(self, prefix):
+        """See gog_locks(). All processes are only searched when GOG was not seen running before, or has just ended."""
+        if gog_locks(prefix) and not os.path.exists(f"/proc/{self.running.get(prefix, 'none')}"):
+            running = prefix_processes(prefix)
+            self.running[prefix] = next(iter(running), "none")
+            if not running and clear_gog_locks(prefix):
+                log("GOG Galaxy has ended, its old lock file is removed")
 
 
 def process_start(pid):
@@ -2560,6 +2737,12 @@ def main():
     c = sub.add_parser("screens", help="menus of Windows programs open where they belong, with several screens: on or off")
     c.add_argument("what", nargs="?", choices=("on", "off"), metavar="on|off")
     c.set_defaults(do=cmd_screens)
+    c = sub.add_parser("shortcuts", help="shortcuts of Lutris: a second click shows the program instead of starting it twice: on or off")
+    c.add_argument("what", nargs="?", choices=("on", "off"), metavar="on|off")
+    c.set_defaults(do=cmd_shortcuts)
+    c = sub.add_parser("launch", help="start an entry of Lutris once (used by the shortcuts)")
+    c.add_argument("entry", metavar="lutris:rungameid/NUMBER")
+    c.set_defaults(do=cmd_launch)
     c = sub.add_parser("shrink", help="a store that only sits next to the clock uses less memory: on or off")
     c.add_argument("what", nargs="?", choices=("on", "off", "now"), metavar="on|off")
     c.add_argument("folder", nargs="?", help=argparse.SUPPRESS)

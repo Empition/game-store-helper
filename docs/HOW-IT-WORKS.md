@@ -91,6 +91,24 @@ It does nothing with one screen, or if the desktop sets the areas itself. When t
 
 **Limits:** Wine reads the areas when a program starts, so close a store completely and open it again after you changed your screens. An open menu of a store may not react to Escape or to a click beside it: choose something in it.
 
+## GOG that ends right after its start
+
+**The cause:** GOG Galaxy writes its process number into `ProgramData/GOG.com/Galaxy/lock-files/GalaxyClient.exe-galaxy-client.lock` and leaves the file there when it ends. At the next start it looks whether that process still runs. Wine counts its process numbers from the start each time, so the new GOG often gets the same number. It finds itself, writes *Second client instance detected* into `GalaxyInitialization.log`, and ends. A game that is started through GOG then does not start either.
+
+**The repair:** when no program of that GOG runs any more, the helper deletes the old lock file. `open gog` and the shortcuts do the same before the start.
+
+**Measured** on one PC: without the repair 4 of 14 starts failed, each time with the same number as the start before. With an old lock file put there on purpose, the start with the repair worked.
+
+## Shortcuts of Lutris
+
+`shortcuts on` changes the line `Exec=` in the shortcuts that Lutris made, from `lutris lutris:rungameid/4` to `game-store-helper launch lutris:rungameid/4`. Lutris still does the starting. The helper only looks first:
+
+- started in the last 30 seconds: a message, no second start. Two starts at the same time can leave GOG without a window
+- a store that is open: its window comes to the front, or its icon next to the clock gets a double-click
+- otherwise: a message, then Lutris
+
+`shortcuts off` and `uninstall` put the lines back.
+
 ## Files and folders
 
 | Place | What |

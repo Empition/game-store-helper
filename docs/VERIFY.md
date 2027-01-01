@@ -12,6 +12,7 @@ It runs with your normal rights. Like every X11 program it *could* read other X1
 - For the tray icon of Epic it **changes 24 bytes in the memory of `EpicGamesLauncher.exe`**, nowhere else. Look for `/mem` in the source: there is one place, in `repair_tray()`. No file is changed. `game-store-helper tray off` switches this off. See [how it works](HOW-IT-WORKS.md#the-tray-icon-of-epic).
 - For the memory of the stores it makes a systemd scope for each open store and writes to two kinds of files in `/sys/fs/cgroup`, inside your own part: `cgroup.procs` and `memory.reclaim`. It reads names and numbers of processes, never their memory: see `MemoryWatch` and `squeeze()`. `game-store-helper shrink off` switches this off.
 - For menus with several screens it sets two properties on the root window, `_GTK_WORKAREAS_D0` and `_GAME_STORE_HELPER_AREAS`: see `ScreenWatch`. `xprop -root _GTK_WORKAREAS_D0` shows them. `game-store-helper screens off` switches this off.
+- It deletes one kind of file of GOG Galaxy: its old `lock-files/*.lock`, and only when nothing of that GOG is running: see `clear_gog_locks()`. `shortcuts on`, only if you type it, changes the line `Exec=` in the shortcuts of Lutris: see `change_shortcuts()`.
 - It does not read the keyboard. It asks where the mouse is only when a possible message opens.
 - Pictures stay in memory. They are never saved and never sent.
 - The message helper that runs all the time never goes online itself. Its only connection is the local one to your desktop (X11).

@@ -163,6 +163,35 @@ class Stores(unittest.TestCase):
     def test_auto_without_internet(self):
         d = self.auto(); before = self.state(d); shutil.rmtree(self.web); self.pretend("GalaxyClient.exe"); self.go("auto", "now"); m = self.messages()
         self.assertRegex(m[-1], "^GOG Galaxy could not be repaired .*Nothing was changed"); self.assertEqual(self.state(d), before); self.assertTrue(os.path.exists(self.home + "/lutris.log"), "GOG opens again")
+    def shortcut(self):
+        """GOG in Lutris with a game, and a lock file that the last GOG left behind."""
+        self.auto(); p = self.home + "/.local/share/lutris/pga.db"; db = sqlite3.connect(p); db.execute("ALTER TABLE games ADD COLUMN name TEXT"); db.execute("UPDATE games SET name = 'My ' || configpath"); db.commit(); db.close()
+        open(self.home + "/bin/lutris", "w").write('#!/bin/bash\necho "$*" >> "$HOME/lutris.log"\n'); self.lock = self.gog + "/drive_c/ProgramData/GOG.com/Galaxy/lock-files/GalaxyClient.exe-galaxy-client.lock"
+        os.makedirs(os.path.dirname(self.lock), exist_ok=True); open(self.lock, "w").write("328")
+    def starts(self):
+        try: return open(self.home + "/lutris.log").read().split()
+        except OSError: return []
+    def test_launch(self):
+        self.shortcut(); r = self.go("launch", "lutris:rungameid/4"); self.assertEqual(r.returncode, 0, r.stderr); self.assertFalse(os.path.exists(self.lock), "old lock"); self.assertEqual(self.starts(), ["lutris:rungameid/4"]); self.assertIn("My gog-1 is starting", self.messages()[-1])
+        self.assertEqual(self.go("launch", "lutris:rungameid/4").returncode, 0); self.assertEqual(len(self.starts()), 1, "a second click"); self.assertIn("already starting", self.messages()[-1])
+        open(self.lock, "w").write("328"); self.pretend("python.exe"); self.go("launch", "lutris:rungameid/9"); self.assertTrue(os.path.exists(self.lock), "GOG is not closed: its lock stays"); self.assertEqual(self.starts()[1:], ["lutris:rungameid/9"])
+        self.assertNotEqual(self.go("launch", "rm -rf /").returncode, 0); self.go("launch", "77"); self.assertEqual(self.starts()[2:], ["lutris:rungameid/77"], "not known to us: Lutris decides")
+    def test_launch_hidden_store(self):
+        self.shortcut(); client, = self.pretend("GalaxyClient.exe"); self.go("launch", "lutris:rungameid/4"); self.assertIsNotNone(client.poll(), "without a window it is closed"); self.assertEqual(self.starts(), ["lutris:rungameid/4"]); self.assertFalse(os.path.exists(self.lock))
+    def test_launch_never_closes_a_game(self):
+        self.shortcut(); client, game = self.pretend("GalaxyClient.exe", "Cyberpunk2077.exe"); self.go("launch", "lutris:rungameid/4"); self.assertIsNone(game.poll()); self.assertEqual(self.starts(), []); self.assertIn("could not be closed", self.messages()[-1])
+    def test_shortcuts(self):
+        d = self.home + "/Desktop"; os.makedirs(d); t = "[Desktop Entry]\nName=GOG ăî\nExec=env LUTRIS_SKIP_INIT=1 lutris lutris:rungameid/4\nTryExec=lutris\n"; o = "[Desktop Entry]\nExec=steam %U\n"
+        open(d + "/gog.desktop", "w").write(t); os.chmod(d + "/gog.desktop", 0o755); open(d + "/steam.desktop", "w").write(o)
+        self.assertIn("Changed now: 1", self.go("shortcuts", "on").stdout); n = open(d + "/gog.desktop").read(); self.assertIn(f'Exec="{self.home}/.local/bin/game-store-helper" launch lutris:rungameid/4\n', n); self.assertTrue(os.access(d + "/gog.desktop", os.X_OK)); self.assertEqual(open(d + "/steam.desktop").read(), o)
+        self.assertIn("1 shortcuts", self.go("shortcuts").stdout); self.go("shortcuts", "off"); self.assertEqual(open(d + "/gog.desktop").read(), t)
+        self.go("shortcuts", "on"); self.go("uninstall"); self.assertEqual(open(d + "/gog.desktop").read(), t, "after uninstall it must still work")
+    def test_watch_removes_old_lock(self):
+        self.shortcut(); ps = self.pretend("GalaxyClient.exe"); code = START.replace("g.main()", "") + f"""
+import time
+w = g.GogWatch(); w.clear_lock({self.gog!r}); print(os.path.exists({self.lock!r})); input(); time.sleep(.3); w.clear_lock({self.gog!r}); print(os.path.exists({self.lock!r}))
+"""
+        p = subprocess.Popen([sys.executable, "-c", code], env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True); self.assertEqual(p.stdout.readline(), "True\n"); ps[0].kill(); ps[0].wait(); out = p.communicate("\n")[0]; self.assertEqual(out, "False\n")
     def test_auto_switch(self):
         self.assertIn("automatically", self.go("auto").stdout); self.assertIn("only when you type", self.go("auto", "off").stdout); self.assertIn("not automatic", self.go("status").stdout); self.assertNotIn("settings", self.go("status").stdout.split("Stores:")[1].splitlines()[0]); self.assertIn("automatically", self.go("auto", "on").stdout)
     def test_watch(self):

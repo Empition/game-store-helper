@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0
+
+- GOG Galaxy, and its games, start every time. Before, a start could end after a few seconds without a word. The cause: GOG leaves its process number in a lock file, and Wine often gives the next GOG the same number, so GOG believes that it is already open. The helper removes the old lock when GOG has ended. This works by itself
+- New: `shortcuts on`. The shortcuts that Lutris made on your desktop and in the start menu then start through the helper. A message tells you that the store is starting, a second click does not start it twice, and a click while it only sits next to the clock opens its window. `shortcuts off` puts them back
+- If GOG is open but shows no window, such a shortcut closes it and opens it again. Never while one of its games is open
+
 ## 0.6.0
 
 - The icon of the Epic launcher next to the clock reacts to clicks again: double-click opens the window, right-click opens the menu. Before, every click was ignored under Wine and Proton. This works by itself at every start of Epic
