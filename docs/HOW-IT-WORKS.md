@@ -72,14 +72,14 @@ No file is changed, other programs and games are never touched, and it is gone w
 
 **What the helper does:**
 
-1. A store program gets a control group of its own, `app-store-helper-PID.scope`, made by your systemd without administrator rights. What the store starts is in that group too.
+1. Each store gets a control group of its own, `app-store-helper-PID.scope`, made by your systemd without administrator rights. What the store starts is in that group too. Parts that were started from outside are brought in, if they belong to the same store and the same Wine prefix.
 2. Every program in the group that does not belong to a store is moved back to where it came from. So a game leaves the group less than a second after its start. If something cannot be moved, nothing is squeezed.
 3. If the store has had no window and no work for 30 seconds, the helper asks Linux to put the unused memory of that group away (`memory.reclaim`, 32 MB at a time, with idle priority). Linux compresses it in the memory (zram, zswap) or writes it to your swap.
 4. What the store needs again comes back by itself. A download or an open window stops the squeezing.
 
-**Measured** on one PC (Nobara 44, zram): Epic's own memory was 832 MB, then 46 MB. Two things are not in that number: the compressed copy, here about 100 MB, and the program files that Linux keeps cached from the disk, here about 450 MB. Linux drops such files by itself as soon as something else needs the space, so a system monitor can show more than is really taken away from your game. The window opened again in about 0.1 seconds. Kingdom Come: Deliverance II had 75.7 frames per second before, 75.6 during and 75.7 after.
+**Measured** on one PC (Nobara 44, zram): Epic's own memory was 832 MB, then 46 MB. Two things are not in that number: the compressed copy, here about 100 MB, and the program files that Linux keeps cached from the disk, here about 450 MB. Linux drops such files by itself as soon as something else needs the space, so a system monitor can show more than is really taken away from your game. The window opened again in about 0.1 seconds. The others: EA app 2,370 to 57 MB, Ubisoft Connect 1,683 to 52, GOG Galaxy 675 to 36 (GOG works for about a minute after its start, and is squeezed after that). Kingdom Come: Deliverance II had 75.7 frames per second before, 75.6 during and 75.7 after.
 
-**Limits:** it needs systemd, Linux 5.19 or later with cgroup v2, and free swap or zram of at least 1 GB more than the store uses. Otherwise the store stays as it is. Only Epic was tested with the real program. Steam is left alone.
+**Limits:** it needs systemd, Linux 5.19 or later with cgroup v2, and free swap or zram of at least 1 GB more than the store uses. Otherwise the store stays as it is. Battle.net and Amazon Games were not tested next to the clock. Steam is left alone.
 
 ## Menus and several screens
 
@@ -89,7 +89,7 @@ No file is changed, other programs and games are never touched, and it is gone w
 
 It does nothing with one screen, or if the desktop sets the areas itself. When the helper stops, it takes them back.
 
-**Limits:** Wine reads the areas when a program starts, so close a store completely and open it again after you changed your screens. The open menu of Epic may not react to Escape: choose something in it.
+**Limits:** Wine reads the areas when a program starts, so close a store completely and open it again after you changed your screens. An open menu of a store may not react to Escape or to a click beside it: choose something in it.
 
 ## Files and folders
 

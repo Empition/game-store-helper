@@ -165,7 +165,7 @@ class Memory(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup); self.home, self.group = tmp.name + "/home", tmp.name + "/group"; os.mkdir(self.home); os.mkdir(self.group)
         class Desk: stores = gsh.load_stores()
         self.m = gsh.MemoryWatch(Desk()); self.window, self.lines, self.started = False, [], []; self.m.has_window = lambda pids: self.window; self.now = 1000.0
-        self.g = {"home": self.home, "since": self.now, "cpu": None, "next": 0, "worker": None, "squeezed": 0, "after": 0, "name": "epicgameslauncher.exe", "windows": None, "pids": {1}, "pure": True}
+        self.g = {"home": self.home, "since": self.now, "cpu": None, "next": 0, "worker": None, "squeezed": 0, "after": 0, "name": "epicgameslauncher.exe", "windows": None, "store": "Epic Games", "pids": {1}, "pure": True}
         self.put(anon=1500, cpu=0); self.swap = 7 << 30
         class Worker:
             def __init__(w, *a, **k): w.command, w.over, w.killed = a[0], None, False; self.started.append(w)
@@ -218,6 +218,15 @@ class Memory(unittest.TestCase):
         with mock.patch.object(gsh.os, "listdir", lambda p: [*names]), mock.patch.object(gsh, "windows_program", lambda p: names[p]), mock.patch.object(gsh, "group_of", lambda p: where[p]), mock.patch.object(gsh, "windows_of", lambda p: windows[p]), \
              mock.patch.object(gsh, "move", lambda p, f: moved.append((p, f)) or where.update({p: f}) or True), mock.patch.object(self.m, "mine", lambda p, n: True): self.m.find(10)
         self.assertEqual(sorted(moved), [("5", "E"), ("6", "G")])
+    def test_one_store_one_group(self):
+        """Seen on a real PC: Ubisoft Connect got three groups, and two of them had no window."""
+        names = {"1": "upc.exe", "2": "uplaywebcore.exe", "3": "uplaywebcore.exe", "4": "epicgameslauncher.exe"}; where = dict.fromkeys(names, self.home); moved = []; made = []
+        windows = {"1": "/ubi", "2": "/ubi", "3": "/second ubi", "4": "/ubi"}
+        def new(pid, home, now): made.append(pid); where[pid] = "N" + pid; self.m.groups["N" + pid] = dict(self.g, home=home, windows=windows[pid], store=self.m.store_of(names[pid]))
+        with mock.patch.object(gsh.os, "listdir", lambda p: [n for n in names if n in shown]), mock.patch.object(gsh, "windows_program", lambda p: names[p]), mock.patch.object(gsh, "group_of", lambda p: where[p]), mock.patch.object(gsh, "windows_of", lambda p: windows[p]), \
+             mock.patch.object(gsh, "move", lambda p, f: moved.append((p, f)) or where.update({p: f}) or True), mock.patch.object(self.m, "new_group", new):
+            for shown in ("1", "12", "123", "1234"): self.m.find(10)
+        self.assertEqual(moved, [("2", "N1")]); self.assertEqual(made, ["1", "3", "4"])
     def test_which_windows(self):
         for given, want in (("/tmp/a/pfx", "/tmp/a"), ("/tmp/a", "/tmp/a")):
             p = os.posix_spawn("/bin/sleep", ["sleep", "30"], dict(os.environ, WINEPREFIX=given)); self.addCleanup(lambda p=p: (os.kill(p, 9), os.waitpid(p, 0))); time.sleep(0.1); self.assertEqual(gsh.windows_of(p), want)

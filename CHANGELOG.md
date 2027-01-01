@@ -4,7 +4,7 @@
 
 - The icon of the Epic launcher next to the clock reacts to clicks again: double-click opens the window, right-click opens the menu. Before, every click was ignored under Wine and Proton. This works by itself at every start of Epic
 - For this the helper changes one small function in the memory of the running launcher. No file is changed, and games are never touched. `tray off` switches it off, `tray on` switches it on again. [How it works](docs/HOW-IT-WORKS.md#the-tray-icon-of-epic)
-- A store that only sits next to the clock uses far less memory. Epic's own memory went from about 800 MB to about 50 MB on our PC, plus about 100 MB for the compressed copy, and its window still opens at once. Games are never squeezed. `shrink off` switches it off, `shrink on` switches it on again. [How it works](docs/HOW-IT-WORKS.md#less-memory-next-to-the-clock)
+- A store that only sits next to the clock uses far less memory. On our PC the EA app went from 2,370 to 57 MB, Ubisoft Connect from 1,683 to 52, Epic from 832 to 46, GOG Galaxy from 675 to 36, plus some room for the compressed copy. Their windows still open at once. Games are never squeezed. `shrink off` switches it off, `shrink on` switches it on again. [How it works](docs/HOW-IT-WORKS.md#less-memory-next-to-the-clock)
 - With several screens, menus of Windows programs open where they belong. Before, the menu of Epic's icon could open in the middle of the screen. This adapts itself to any number, size, position and scaling of screens. `screens off` switches it off, `screens on` switches it on again. [How it works](docs/HOW-IT-WORKS.md#menus-and-several-screens)
 - Fixed: in rare cases a new window could get the taskbar picture of a game that had just been closed
 

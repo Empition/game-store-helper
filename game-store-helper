@@ -1956,6 +1956,9 @@ class MemoryWatch:
         self.names = {name for s in helper.stores.values() for name in s["programs"]} - BACKGROUND
         self.names -= set().union(*(s["programs"] for s in helper.stores.values() if "steam.exe" in s["programs"])) if helper.stores else set()
 
+    def store_of(self, program):
+        return next((title for title, s in self.helper.stores.items() if program in s["programs"]), None)
+
     def mine(self, pid, program):
         """Is this a program of a store, and not a game? The browser part of Windows also serves other programs."""
         if program == "msedgewebview2.exe":
@@ -1998,7 +2001,11 @@ class MemoryWatch:
                 self.seen[name] = None
                 folder = group_of(name)
                 if folder and folder not in self.groups and switched_on("shrink"):
-                    self.new_group(name, folder, now)
+                    # Ubisoft Connect for example starts its browser parts from outside. One store must stay one group: only
+                    # one of its programs has the window, and the others must not be squeezed while it is open.
+                    same = [f for f, g in self.groups.items() if folder == g["home"] and g["store"] == self.store_of(program) and g["windows"] == windows_of(name)]
+                    if not same or not move(name, same[0]):
+                        self.new_group(name, folder, now)
             elif program and self.groups and self.mine(name, program):
                 # A browser part that was born a moment before the group was made. It is brought in while it is still small.
                 folder = group_of(name)
@@ -2040,7 +2047,7 @@ class MemoryWatch:
 
     def keep(self, folder, home, pid, now):
         self.groups[folder] = {"home": home, "since": now, "cpu": None, "next": now + 1, "worker": None, "squeezed": 0, "after": 0,
-                               "name": windows_program(pid), "windows": windows_of(pid)}
+                               "name": windows_program(pid), "windows": windows_of(pid), "store": self.store_of(windows_program(pid))}
 
     def sort_out(self, folder, g):
         """Whatever a store starts is in its group at first. A game leaves it here, less than a second after its start."""
