@@ -188,6 +188,16 @@ class Stores(unittest.TestCase):
         os.remove(glob.glob(self.env.get("XDG_RUNTIME_DIR", "/nowhere") + "/game-store-helper-launch-4")[0]); entry(link); game, = self.pretend("Hogwarts.exe"); self.go("launch", "4")
         self.assertIsNone(epic.poll()); self.assertIsNone(game.poll()); self.assertEqual(len(self.starts()), 1, "never closes a game"); self.assertIn("was not started", self.messages()[-1])
         game.kill(); game.wait(); self.go("launch", "4"); self.assertIsNotNone(epic.poll(), "Epic is closed first"); self.assertEqual(len(self.starts()), 2)
+    def test_launch_with_epic_open(self):
+        """The link goes straight to the open Epic, and not through Lutris, which would wait until Epic is closed."""
+        self.shortcut(); f = glob.glob(self.home + "/.local/share/lutris/games/gog-1*.yml")[0]; y = open(f).read(); link = "com.epicgames.launcher://apps/a1%3Ab2%3Ac3?action=launch&silent=true"
+        open(f, "w").write(y.replace("game:\n", "game:\n  args: '\"" + link + "\"'\n", 1).replace("GOG Galaxy/GalaxyClient.exe", "Epic/EpicGamesLauncher.exe"))
+        umu = self.home + "/bin/umu-run"; exe = self.gog + "/drive_c/Epic/EpicGamesLauncher.exe"
+        open(umu, "w").write('#!/bin/bash\n[ $# = 1 ] && { sleep 60; exit; }\necho "$PROTON_VERB|$PROTONPATH|$WINEPREFIX|$*" >> "$HOME/umu2.log"\n'); os.chmod(umu, 0o755)
+        epic, = self.pretend("EpicGamesLauncher.exe"); env = dict(self.env, WINEPREFIX=self.gog, PROTONPATH="/proton", PROTON_VERB="waitforexitandrun")
+        first = subprocess.Popen(["bash", umu, exe], env=env, start_new_session=True); self.addCleanup(lambda: (os.killpg(first.pid, 9), first.wait())); time.sleep(.4)
+        self.go("launch", "4"); time.sleep(.5); self.assertEqual(open(self.home + "/umu2.log").read(), f"run|/proton|{self.gog}|{exe} {link}\n"); self.assertEqual(self.starts(), []); self.assertIn("already open", self.messages()[-1])
+        self.assertIsNone(epic.poll()); self.assertIsNone(first.poll())
     def test_shortcuts(self):
         d = self.home + "/Desktop"; os.makedirs(d); t = "[Desktop Entry]\nName=GOG ăî\nExec=env LUTRIS_SKIP_INIT=1 lutris lutris:rungameid/4\nTryExec=lutris\n"; o = "[Desktop Entry]\nExec=steam %U\n"
         open(d + "/gog.desktop", "w").write(t); os.chmod(d + "/gog.desktop", 0o755); open(d + "/steam.desktop", "w").write(o)

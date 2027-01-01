@@ -1481,6 +1481,34 @@ def bring_up(pids, name):
     return False
 
 
+def hand_over(running, link):
+    """Gives a start link to an Epic launcher that is already open. Through Lutris it would hang: Proton first waits until every program of this
+    Wine folder has ended, and Epic stays open. So the same program is called once more in the same way as the open one, but without that
+    wait. It hands the link to the open launcher and ends. False if the open one was not started with umu-run on this system."""
+    for pid in sorted(running):
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                words = [os.fsdecode(w) for w in f.read().split(b"\0")[:-1]]
+            with open(f"/proc/{pid}/environ", "rb") as f:
+                env = dict(os.fsdecode(w).split("=", 1) for w in f.read().split(b"\0") if b"=" in w)
+            if os.stat(f"/proc/{pid}/ns/mnt").st_ino != os.stat("/proc/self/ns/mnt").st_ino:
+                continue                                       # inside the container of Proton: its paths do not count here
+        except OSError:
+            continue
+        at = next((i for i, w in enumerate(words) if os.path.basename(w) == "umu-run"), None)
+        if at is None or at + 1 >= len(words) or words[at + 1].replace("\\", "/").rsplit("/", 1)[-1].lower() != "epicgameslauncher.exe" \
+                or not env.get("PROTONPATH"):
+            continue
+        env["PROTON_VERB"] = "run"                             # Lutris uses "waitforexitandrun"
+        try:
+            subprocess.Popen(words[:at + 2] + [link], env=env, cwd="/", start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True
+        except OSError as e:
+            log("could not hand over the link:", e)
+    return False
+
+
 def cmd_launch(a):
     """Started by a shortcut instead of Lutris. A store needs up to 20 seconds until it shows something. Whoever clicks again in that
     time starts it twice, and the second start can spoil the first."""
@@ -1497,6 +1525,7 @@ def cmd_launch(a):
         game = data.get("game") if isinstance(data.get("game"), dict) else {}
         prefix, program = str(game.get("prefix") or ""), os.path.basename(str(game.get("exe") or "")).lower()
         words = str(game.get("args") or "").lower()
+        link = re.search(r"com\.epicgames\.launcher://apps/[^\s\"']+", str(game.get("args") or ""))
         is_store = program in {n for s in STORES.values() for n in s["programs"]} | {os.path.basename(e).lower() for r in RECIPES.values() for e in r["exe"]} \
             and "rungame" not in words and "://" not in words
         os.makedirs(RUNTIME, exist_ok=True)
@@ -1527,11 +1556,15 @@ def cmd_launch(a):
                 if not close_store(prefix):
                     notice(f"{name} was not started", "Another game or program of this store is open. Please close it first.")
                     return
+                running, store = {}, set()
             if program.startswith("galaxy") and prefix and not running:
                 clear_gog_locks(prefix)
             f.seek(0)
             f.truncate()
             f.write(str(int(time.time())))
+        if store and link and program == "epicgameslauncher.exe" and hand_over(running, link[0]):
+            notice(f"{name} is starting", "Epic is already open, so it takes only a few seconds.")
+            return
         notice(f"{name} is starting", "It can take up to 30 seconds until you see it.")
     os.execvp(start[0], start)
 
