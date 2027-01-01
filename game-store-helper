@@ -127,6 +127,9 @@ STORE_PARTS = {"epicwebhelper.exe", "uplaywebcore.exe", "upcelevationservice.exe
                "ealocalhostsvc.exe", "socialclubhelper.exe", "cefsharp.browsersubprocess.exe", "wgc_renderer_host.exe"} | GOG_OWN - {"python.exe"}
 IDLE = float(os.environ.get("GSH_IDLE") or 30)     # seconds without a window and without work until a store is squeezed
 SETTINGS = "settings"  # the section of config.ini that is not a store
+# Games that hang at the start when their store is already open, by their name in the store's own start link. Red Dead Redemption 2 from
+# Epic: its main thread runs for ever and no window comes, 5 of 5 starts. With Epic closed before, it opens Epic by itself and starts.
+WANTS_CLOSED_STORE = re.compile(r"com\.epicgames\.launcher://apps/\S*(?:/|%3a|:)heather(?:\?|$)")
 LAUNCH_WAIT = 30    # seconds. So long a second click on a shortcut is not a second start
 PAUSE = float(os.environ.get("GSH_PAUSE") or 5)    # seconds. The tests use a shorter one
 CONNECTIONS = 256    # so many windows connections an X11 desktop allows, all programs together
@@ -1519,6 +1522,11 @@ def cmd_launch(a):
                     notice(f"{name} could not be closed", "Is one of its games still open?")
                     return
                 running = {}
+            if store and WANTS_CLOSED_STORE.search(words):
+                notice(f"{name} is starting", "It does not start while its store is open, so the store is closed and opened again. This can take a minute.")
+                if not close_store(prefix):
+                    notice(f"{name} was not started", "Another game or program of this store is open. Please close it first.")
+                    return
             if program.startswith("galaxy") and prefix and not running:
                 clear_gog_locks(prefix)
             f.seek(0)
@@ -2399,10 +2407,14 @@ def icon_data(picture):
 
 
 def gog_games(prefix):
-    """Windows programs in GOG's folder that are neither GOG nor Wine, so probably a game."""
+    return games_in(prefix, GOG_OWN)
+
+
+def games_in(prefix, own):
+    """Windows programs in a store's folder that are neither the store nor Wine, so probably a game."""
     games = set()
     for pid, name in prefix_processes(prefix).items():
-        if not name or name in GOG_OWN or name in BACKGROUND:
+        if not name or name in own or name in BACKGROUND:
             continue
         try:
             with open(f"/proc/{pid}/cmdline", "rb") as f:
@@ -2438,6 +2450,20 @@ def close_gog(prefix):
     while prefix_processes(prefix) and time.monotonic() < end:
         time.sleep(0.5)
     if gog_games(prefix):
+        return False
+    close_prefix(prefix)
+    return not prefix_processes(prefix)
+
+
+# What may run beside a store without being a game
+NOT_A_GAME = {n for s in STORES.values() for n in s["programs"] + s.get("always", [])} | {
+    "msedgewebview2.exe", "epicwebhelper.exe", "epiconlineservices.exe", "epiconlineserviceshost.exe", "epiconlineservicesuserhelper.exe",
+    "epiconlineservicesuihelper.exe", "eosoverlayrenderer-win64-shipping.exe", "crashreportclient.exe", "rockstarerrorhandler.exe"}
+
+
+def close_store(prefix):
+    """Closes a store before a game that wants to open it by itself. False, and nothing is closed, if something else runs there."""
+    if games_in(prefix, NOT_A_GAME):
         return False
     close_prefix(prefix)
     return not prefix_processes(prefix)

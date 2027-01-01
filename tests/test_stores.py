@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests of setup, open, check, repair and undo with a pretend umu-run and a pretend download."""
-import hashlib, io, json, os, pathlib, shutil, sqlite3, subprocess, sys, tempfile, time, unittest, zipfile
+import glob, hashlib, io, json, os, pathlib, shutil, sqlite3, subprocess, sys, tempfile, time, unittest, zipfile
 HERE = os.path.dirname(os.path.abspath(__file__)); PROGRAM = os.path.join(HERE, "..", "game-store-helper")
 # runs the program with a pretend download
 START = f"""
@@ -180,6 +180,14 @@ class Stores(unittest.TestCase):
         self.shortcut(); client, = self.pretend("GalaxyClient.exe"); self.go("launch", "lutris:rungameid/4"); self.assertIsNotNone(client.poll(), "without a window it is closed"); self.assertEqual(self.starts(), ["lutris:rungameid/4"]); self.assertFalse(os.path.exists(self.lock))
     def test_launch_never_closes_a_game(self):
         self.shortcut(); client, game = self.pretend("GalaxyClient.exe", "Cyberpunk2077.exe"); self.go("launch", "lutris:rungameid/4"); self.assertIsNone(game.poll()); self.assertEqual(self.starts(), []); self.assertIn("could not be closed", self.messages()[-1])
+    def test_launch_wants_closed_store(self):
+        """Red Dead Redemption 2 from Epic hangs when Epic is already open. Other games are started as before."""
+        self.shortcut(); link = "'\"com.epicgames.launcher://apps/b30%3A22a%3AHeather?action=launch&silent=true\"'"; f = glob.glob(self.home + "/.local/share/lutris/games/gog-1*.yml")[0]; y = open(f).read()
+        def entry(link): open(f, "w").write(y.replace("game:\n", "game:\n  args: " + link + "\n", 1).replace("GOG Galaxy/GalaxyClient.exe", "Epic/EpicGamesLauncher.exe"))
+        entry(link.replace("Heather", "Heatherfield")); epic, = self.pretend("EpicGamesLauncher.exe"); self.go("launch", "4"); self.assertIsNone(epic.poll(), "another game"); self.assertEqual(len(self.starts()), 1)
+        os.remove(glob.glob(self.env.get("XDG_RUNTIME_DIR", "/nowhere") + "/game-store-helper-launch-4")[0]); entry(link); game, = self.pretend("Hogwarts.exe"); self.go("launch", "4")
+        self.assertIsNone(epic.poll()); self.assertIsNone(game.poll()); self.assertEqual(len(self.starts()), 1, "never closes a game"); self.assertIn("was not started", self.messages()[-1])
+        game.kill(); game.wait(); self.go("launch", "4"); self.assertIsNotNone(epic.poll(), "Epic is closed first"); self.assertEqual(len(self.starts()), 2)
     def test_shortcuts(self):
         d = self.home + "/Desktop"; os.makedirs(d); t = "[Desktop Entry]\nName=GOG ăî\nExec=env LUTRIS_SKIP_INIT=1 lutris lutris:rungameid/4\nTryExec=lutris\n"; o = "[Desktop Entry]\nExec=steam %U\n"
         open(d + "/gog.desktop", "w").write(t); os.chmod(d + "/gog.desktop", 0o755); open(d + "/steam.desktop", "w").write(o)
