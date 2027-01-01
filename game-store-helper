@@ -1782,6 +1782,16 @@ def group_number(folder, file, key=None):
     return int(next(x.split()[1] for x in text.splitlines() if x.split()[0] == key) if key else text)
 
 
+def move(pid, folder):
+    """Puts a process into another control group."""
+    try:
+        with open(os.path.join(folder, "cgroup.procs"), "w", encoding="ascii") as f:
+            f.write(str(pid))
+        return True
+    except OSError:
+        return False
+
+
 def written(folder):
     """How many bytes a control group has written to the disks, 0 if Linux does not count it."""
     try:
@@ -1840,14 +1850,24 @@ class MemoryWatch:
         self.seen = {n: t for n, t in self.seen.items() if n in present}
         for name in present:
             first = self.seen.setdefault(name, now)
-            if first is None or windows_program(name) not in self.names:
-                if first is not None and now > first + 5:
-                    self.seen[name] = None
+            if first is None:
                 continue
-            self.seen[name] = None
-            folder = group_of(name)
-            if folder and folder not in self.groups and switched_on("shrink"):
-                self.new_group(name, folder, now)
+            program = windows_program(name)
+            if program in self.names:
+                self.seen[name] = None
+                folder = group_of(name)
+                if folder and folder not in self.groups and switched_on("shrink"):
+                    self.new_group(name, folder, now)
+            elif program and self.groups and self.mine(name, program):
+                # A browser part that was born a moment before the group was made. It is brought in while it is still small.
+                folder = group_of(name)
+                home = next((f for f, g in self.groups.items() if folder == g["home"]), None)
+                if home:
+                    move(name, home)
+                if home or folder in self.groups:
+                    self.seen[name] = None
+            if now > first + 5:
+                self.seen[name] = None
 
     def new_group(self, pid, home, now):
         if re.search(r"/app-store-helper-\d+\.scope$", home):  # made before the helper was started again
@@ -1886,12 +1906,8 @@ class MemoryWatch:
             if self.mine(pid, program):
                 g["pids"].add(int(pid))
                 continue
-            try:
-                with open(os.path.join(g["home"], "cgroup.procs"), "w", encoding="ascii") as f:
-                    f.write(pid)
-            except OSError:
-                if os.path.exists(f"/proc/{pid}"):
-                    g["pure"] = False                          # cannot be taken out: then nothing is squeezed
+            if not move(pid, g["home"]) and os.path.exists(f"/proc/{pid}"):
+                g["pure"] = False                              # cannot be taken out: then nothing is squeezed
 
     def has_window(self, pids):
         h = self.helper

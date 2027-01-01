@@ -170,6 +170,14 @@ class Memory(unittest.TestCase):
         self.assertEqual(self.m.groups[old]["home"], "/sys/fs/cgroup/user.slice/app.slice/app-lutris.scope")
         with mock.patch.object(gsh, "group_of", lambda p: old): self.m.new_group(os.getpid(), old, 5)
         self.assertEqual(self.m.groups[old]["home"], "/nowhere")
+    def test_late_parts_come_in(self):
+        """A browser part that is still in the old group is brought in, a game and a part of another store are not."""
+        names = {"1": "epicgameslauncher.exe", "2": "msedgewebview2.exe", "3": "game.exe", "4": "galaxyclient helper.exe"}; where = {"1": "G", "2": self.home, "3": self.home, "4": "/other"}; moved = []
+        self.m.groups["G"] = self.g
+        with mock.patch.object(gsh.os, "listdir", lambda p: [*names, "self"]), mock.patch.object(gsh, "windows_program", lambda p: names[p]), mock.patch.object(gsh, "group_of", lambda p: where[p]), \
+             mock.patch.object(gsh, "move", lambda p, f: moved.append((p, f)) or True), mock.patch.object(self.m, "mine", lambda p, n: n != "game.exe"):
+            for now in (10, 10.4, 16, 17): self.m.find(now)
+        self.assertEqual(moved, [("2", "G")]); self.assertEqual(set(self.m.seen.values()), {None})
     def test_whose_browser(self):
         for name, mine in (("EpicGamesLauncher.exe", True), ("SomeGame.exe", False)):
             p = subprocess.__dict__["run"] and os.posix_spawn("/bin/sh", ["sh", "-c", "sleep 30; :", "--webview-exe-name=" + name], os.environ); self.addCleanup(lambda p=p: (os.kill(p, 9), os.waitpid(p, 0))); time.sleep(0.2); self.assertEqual(self.m.mine(p, "msedgewebview2.exe"), mine)
