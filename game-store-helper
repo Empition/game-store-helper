@@ -1782,6 +1782,15 @@ def group_number(folder, file, key=None):
     return int(next(x.split()[1] for x in text.splitlines() if x.split()[0] == key) if key else text)
 
 
+def written(folder):
+    """How many bytes a control group has written to the disks, 0 if Linux does not count it."""
+    try:
+        with open(os.path.join(folder, "io.stat"), encoding="ascii") as f:
+            return sum(map(int, re.findall(r"wbytes=(\d+)", f.read())))
+    except OSError:
+        return 0
+
+
 def swap_free():
     with open("/proc/meminfo", encoding="ascii") as f:
         return next((int(x.split()[1]) * 1024 for x in f if x.startswith("SwapFree:")), 0)
@@ -1887,8 +1896,10 @@ class MemoryWatch:
     def judge(self, folder, g, now):
         working = g["worker"] and g["worker"].poll() is None
         cpu = group_number(folder, "cpu.stat", "usage_usec")
-        busy = g["cpu"] is not None and (cpu - g["cpu"][1]) / 1e6 > 0.10 * (now - g["cpu"][0])    # for example a download
-        g["cpu"] = (now, cpu)
+        disk = written(folder)
+        # A download for example. Epic needs about a tenth of a processor core even when it does nothing.
+        busy = g["cpu"] is not None and ((cpu - g["cpu"][1]) / 1e6 > 0.3 * (now - g["cpu"][0]) or disk - g["cpu"][2] > 2e6 * (now - g["cpu"][0]))
+        g["cpu"] = (now, cpu, disk)
         if self.has_window(g["pids"]) or not g["pure"]:
             g["since"], g["squeezed"] = now, 0
             if working:

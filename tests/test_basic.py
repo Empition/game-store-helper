@@ -146,13 +146,15 @@ class Memory(unittest.TestCase):
     def wait(self, seconds, cpu=0.0):
         for _ in range(int(seconds / 5)): self.now += 5; used = gsh.group_number(self.group, "cpu.stat", "usage_usec") / 1e6 + cpu * 5; self.put(gsh.group_number(self.group, "memory.stat", "anon") >> 20, used); self.m.judge(self.group, self.g, self.now)
     def test_squeeze_once(self):
-        self.wait(25); self.assertEqual(len(self.started), 0, "not at once"); self.wait(10); self.assertEqual(len(self.started), 1); self.assertEqual(self.started[0].command[2:], ["shrink", "now", self.group])
+        self.wait(25); self.assertEqual(len(self.started), 0, "not at once"); self.wait(10, cpu=0.1); self.assertEqual(len(self.started), 1); self.assertEqual(self.started[0].command[2:], ["shrink", "now", self.group])
         self.put(60, 1); self.started[0].over = 0; self.wait(1200); self.assertEqual(len(self.started), 1, "once is enough"); self.assertIn("1500 MB, now 60 MB", self.lines[0])
         self.put(900, 1); self.wait(5); self.assertEqual(len(self.started), 2, "grown again")
     def test_window_stops_it(self):
         self.window = True; self.wait(300); self.assertEqual(self.started, []); self.window = False; self.wait(35); self.assertEqual(len(self.started), 1); self.window = True; self.wait(5); self.assertTrue(self.started[0].killed)
     def test_work_swap_and_foreign_program(self):
-        self.wait(300, cpu=0.5); self.assertEqual(self.started, [], "a download is going on"); self.swap = 1 << 30; self.wait(300); self.assertEqual(self.started, [], "no room"); self.swap = 7 << 30; self.g["pure"] = False; self.wait(300); self.assertEqual(self.started, [])
+        self.wait(300, cpu=0.5); self.assertEqual(self.started, [], "a download is going on")
+        for n in range(20): open(self.group + "/io.stat", "w").write(f"259:0 rbytes=1 wbytes={n * 20000000} rios=1\n253:1 wbytes=5\n"); self.wait(5)
+        self.assertEqual(self.started, [], "it writes a lot"); self.swap = 1 << 30; self.wait(300); self.assertEqual(self.started, [], "no room"); self.swap = 7 << 30; self.g["pure"] = False; self.wait(300); self.assertEqual(self.started, [])
     def test_game_leaves(self):
         names = {"11": "epicgameslauncher.exe", "12": "kingdomcome.exe", "13": "msedgewebview2.exe", "14": "galaxyclient helper.exe", "15": "python.exe", "16": ""}; moved = []
         open(self.group + "/cgroup.procs", "w").write("\n".join(names)); real = open
