@@ -106,6 +106,7 @@ It does nothing with one screen, or if the desktop sets the areas itself. When t
 - started in the last 30 seconds: a message, no second start. Two starts at the same time can leave GOG without a window
 - a store that is open: its window comes to the front, or its icon next to the clock gets a double-click
 - otherwise: a message, then Lutris
+- Any other game from Epic, and Epic is open: its start link goes straight to the open Epic, see `hand_over()`. The helper repeats the command and the settings with which the open Epic was started (only if that was `umu-run` with `EpicGamesLauncher.exe`), with the link added and `PROTON_VERB=runinprefix`, so Proton does not wait. If that is not possible, the game starts through Lutris as before
 - Red Dead Redemption 2 from Epic, and Epic is open: the game would hang (one thread runs for ever, no window, 5 of 5 starts here). The helper closes Epic, then the game opens it again. Nothing is closed while another game of Epic runs. Other games are not affected. A start from Epic's own window does not go through the helper
 
 `shortcuts off` and `uninstall` put the lines back.

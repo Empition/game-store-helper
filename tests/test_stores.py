@@ -196,7 +196,7 @@ class Stores(unittest.TestCase):
         open(umu, "w").write('#!/bin/bash\n[ $# = 1 ] && { sleep 60; exit; }\necho "$PROTON_VERB|$PROTONPATH|$WINEPREFIX|$*" >> "$HOME/umu2.log"\n'); os.chmod(umu, 0o755)
         epic, = self.pretend("EpicGamesLauncher.exe"); env = dict(self.env, WINEPREFIX=self.gog, PROTONPATH="/proton", PROTON_VERB="waitforexitandrun")
         first = subprocess.Popen(["bash", umu, exe], env=env, start_new_session=True); self.addCleanup(lambda: (os.killpg(first.pid, 9), first.wait())); time.sleep(.4)
-        self.go("launch", "4"); time.sleep(.5); self.assertEqual(open(self.home + "/umu2.log").read(), f"run|/proton|{self.gog}|{exe} {link}\n"); self.assertEqual(self.starts(), []); self.assertIn("already open", self.messages()[-1])
+        self.go("launch", "4"); time.sleep(.5); self.assertEqual(open(self.home + "/umu2.log").read(), f"runinprefix|/proton|{self.gog}|{exe} {link}\n"); self.assertEqual(self.starts(), []); self.assertIn("already open", self.messages()[-1])
         self.assertIsNone(epic.poll()); self.assertIsNone(first.poll())
     def test_shortcuts(self):
         d = self.home + "/Desktop"; os.makedirs(d); t = "[Desktop Entry]\nName=GOG ăî\nExec=env LUTRIS_SKIP_INIT=1 lutris lutris:rungameid/4\nTryExec=lutris\n"; o = "[Desktop Entry]\nExec=steam %U\n"
