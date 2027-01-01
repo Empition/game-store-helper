@@ -126,6 +126,27 @@ class Tray(unittest.TestCase):
         p = self.launcher(fake_shell32.dll(), r"C:\Games\Game.exe"); self.assertEqual(self.watch(), []); self.assertEqual(self.code(p)[:24], fake_shell32.STUB[:24])
         q = self.launcher(fake_shell32.dll()); self.assertEqual(self.watch(on=False), []); self.assertEqual(self.code(q)[:24], fake_shell32.STUB[:24])
 
+class Screens(unittest.TestCase):
+    """The free area of every screen, for many kinds of desks. No real screen is needed."""
+    def test_sizes_and_heights(self):
+        for monitors, areas in (
+            ([(0, 268, 2560, 1440), (2560, 0, 2560, 1440)], [(0, 268, 2560, 1384), (2560, 0, 2560, 1384)]),                          # the second screen hangs higher
+            ([(0, 0, 3840, 2160), (3840, 540, 1920, 1080)], [(0, 0, 3840, 2116), (3840, 540, 1920, 1080)]),                          # 4K and Full HD, a bar on one only
+            ([(0, 0, 1080, 1920), (1080, 400, 3440, 1440), (4520, 0, 1920, 1200)], [(0, 30, 1080, 1890), (1140, 400, 3380, 1440), (4520, 0, 1920, 1156)]),   # upright, ultra-wide, three screens, bars at the top, left and bottom
+            ([(1920, 0, 1920, 1080), (0, 0, 1920, 1080)], [(1920, 0, 1920, 1036), (0, 0, 1920, 1036)])): self.assertEqual(gsh.fit_areas(monitors, areas), areas)
+    def test_scaled_picture(self):
+        """150 % and 200 %: the desktop counts in larger units than X11."""
+        self.assertEqual(gsh.fit_areas([(0, 0, 3840, 2160), (3840, 0, 3840, 2160)], [(0, 0, 2560, 1396), (2560, 0, 2560, 1440)]), [(0, 0, 3840, 2094), (3840, 0, 3840, 2160)])
+        self.assertEqual(gsh.fit_areas([(0, 0, 3840, 2160), (3840, 400, 2560, 1440)], [(0, 0, 1920, 1036), (1920, 200, 1280, 676)]), [(0, 0, 3840, 2072), (3840, 400, 2560, 1352)])
+    def test_nonsense_is_refused(self):
+        for areas in ([(0, 0, 100, 100), (0, 0, 5, 5)], [(0, 0, 0, 0), (0, 0, 0, 0)], [(5000, 0, 1920, 1080), (0, 0, 1920, 1080)]): self.assertIsNone(gsh.fit_areas([(0, 0, 1920, 1080), (1920, 0, 1920, 1080)], areas))
+    def test_from_bars(self):
+        bar = lambda **k: [k.get(n, 0) for n in ("left", "right", "top", "bottom", "ly1", "ly2", "ry1", "ry2", "tx1", "tx2", "bx1", "bx2")]
+        desk = [(0, 268, 2560, 1440), (2560, 0, 2560, 1440)]
+        self.assertEqual(gsh.areas_from_bars((5120, 1708), desk, [bar(bottom=40, bx1=0, bx2=2559), bar(bottom=268 + 40, bx1=2560, bx2=5119)]), [(0, 268, 2560, 1400), (2560, 0, 2560, 1400)])
+        self.assertEqual(gsh.areas_from_bars((5120, 1708), desk, [bar(top=30, tx1=2560, tx2=5119), bar(left=60, ly1=268, ly2=1707)]), [(60, 268, 2500, 1440), (2560, 30, 2560, 1410)])
+        self.assertEqual(gsh.areas_from_bars((5120, 1708), desk, []), desk)
+
 class Memory(unittest.TestCase):
     """Stores next to the clock are squeezed, games never. The control groups are pretend folders here."""
     def setUp(self):

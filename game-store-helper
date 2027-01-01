@@ -8,7 +8,8 @@
 2. It removes the black box around the pop-up messages of the stores.
 3. It gives games their picture in the taskbar, if the desktop shows only a general symbol for them.
 4. It makes the icon of the Epic launcher next to the clock react to clicks.
-5. It squeezes the memory of a store that only sits next to the clock. Games are never squeezed.
+5. It tells Windows programs the free area of every screen, so that menus open where they belong, also with several screens.
+6. It squeezes the memory of a store that only sits next to the clock. Games are never squeezed.
 
 Why the black box happens: a store draws its message in a large see-through window. Wine and Proton lose
 the transparency of some of these windows, so the empty part turns black and covers your screen.
@@ -646,11 +647,13 @@ class Helper:
         from Xlib import X
         busy = False
         gog, icons, tray, memory = GogWatch(), IconWatch(self), TrayWatch(), MemoryWatch(self)
+        self.screens = screens = ScreenWatch(self)
         while not self.stop:
             gog.look()
             icons.look()
             tray.look()
             memory.look()
+            screens.look()
             self.d.flush()
             wait = (FAST if busy else SLOW) / 1000
             if not self.d.pending_events():
@@ -674,6 +677,11 @@ class Helper:
                 self.release(number)
             except Exception:
                 pass
+        try:
+            if getattr(self, "screens", None):
+                self.screens.take_back()
+        except Exception:
+            pass
         try:
             self.d.sync()
         except Exception:
@@ -793,6 +801,7 @@ def cmd_status(_):
     say("  Taskbar icons:     ", "a game without a picture gets its own icon" if switched_on("icons") else f"switched off ({NAME} icons on)")
     say("  Epic's tray icon:  ", (f"switched off ({NAME} tray on)" if not switched_on("tray") else
                                    "not possible on this system" if tray_blocked() else "reacts to clicks"))
+    say("  Several screens:   ", "menus open where they belong" if switched_on("screens") else f"switched off ({NAME} screens on)")
     say("  Memory:            ", "a store next to the clock is squeezed" if switched_on("shrink") else f"switched off ({NAME} shrink on)")
     say("  Your settings:     ", CONFIG if os.path.exists(CONFIG) else "none")
     if os.path.exists(LOG):
@@ -1635,7 +1644,7 @@ def finish_update(prefix):
 
 
 def switched_on(name):
-    """Whether the user has left something automatic on: "automatic" (updates of GOG), "icons", "tray" or "shrink"."""
+    """Whether the user has left something automatic on: "automatic" (updates of GOG), "icons", "tray", "screens" or "shrink"."""
     ini = configparser.ConfigParser(interpolation=None, strict=False)
     try:
         ini.read(CONFIG, encoding="utf-8")
@@ -1804,6 +1813,128 @@ def written(folder):
 def swap_free():
     with open("/proc/meminfo", encoding="ascii") as f:
         return next((int(x.split()[1]) * 1024 for x in f if x.startswith("SwapFree:")), 0)
+
+
+def fit_areas(monitors, areas):
+    """monitors and areas are (x, y, width, height), in the same order. A desktop with a scaled picture (125 %, 200 %) may count its
+    areas in other units than X11. Returns the areas in the units of X11, or None if they do not fit together."""
+    factors = {1.0} | {m[i] / a[i] for m, a in zip(monitors, areas) for i in (2, 3) if a[i] > 0}
+    for f in sorted(factors, key=lambda f: abs(f - 1)):
+        found = []
+        for m, a in zip(monitors, areas):
+            left, top, right, bottom = a[0] * f, a[1] * f, (a[0] + a[2]) * f, (a[1] + a[3]) * f
+            off = (left - m[0], top - m[1], m[0] + m[2] - right, m[1] + m[3] - bottom)
+            # Inside the screen, at least half of it, and a taskbar takes a part of one or two sides only
+            if min(off) < -2 or a[2] * f < m[2] / 2 or a[3] * f < m[3] / 2 or sum(abs(x) <= 2 for x in off) < 2:
+                break
+            left, top = max(round(left), m[0]), max(round(top), m[1])
+            found.append((left, top, min(round(right), m[0] + m[2]) - left, min(round(bottom), m[1] + m[3]) - top))
+        else:
+            return found
+    return None
+
+
+def areas_from_bars(size, monitors, bars):
+    """The free area of every screen from the taskbars. size: of the whole desktop. bars: _NET_WM_STRUT_PARTIAL (12 numbers) of each."""
+    found = []
+    for x, y, w, h in monitors:
+        left, top, right, bottom = x, y, x + w, y + h
+        for b in bars:
+            b = list(b) + [0] * (12 - len(b))
+            across = lambda a, c, start, length: a < start + length and c >= start           # does the bar touch this screen?
+            if b[0] and across(b[4], b[5], y, h) and x < b[0] < x + w:
+                left = max(left, b[0])
+            if b[1] and across(b[6], b[7], y, h) and x < size[0] - b[1] < x + w:
+                right = min(right, size[0] - b[1])
+            if b[2] and across(b[8], b[9], x, w) and y < b[2] < y + h:
+                top = max(top, b[2])
+            if b[3] and across(b[10], b[11], x, w) and y < size[1] - b[3] < y + h:
+                bottom = min(bottom, size[1] - b[3])
+        found.append((left, top, right - left, bottom - top))
+    return found
+
+
+class ScreenWatch:
+    """Windows programs ask for the free area of a screen, the part without the taskbar, for example to place a menu. X11 has one such
+    area for ALL screens together (_NET_WORKAREA). If the screens have different sizes or heights, it is wrong for some of them, and a
+    menu opens far away from its icon. Wine first looks for one area per screen (_GTK_WORKAREAS_D0), which GNOME and Cinnamon give, but KDE does
+    not. This fills it in. No number in here belongs to a certain screen: everything is asked from the desktop, again and again."""
+    def __init__(self, helper):
+        self.helper, self.next, self.state, self.until, self.told, self.nothing = helper, 0, None, 0, False, True
+
+    def look(self):
+        now = time.monotonic()
+        if now < self.next:
+            return
+        self.next = now + 3
+        try:
+            self.work(now)
+        except Exception as e:
+            if not self.told:
+                log("free area of the screens:", type(e).__name__, e)
+            self.told, self.next = True, now + 60
+
+    def monitors(self):
+        h = self.helper
+        return [(h.d.get_atom_name(m.name), (m.x, m.y, m.width_in_pixels, m.height_in_pixels)) for m in h.root.xrandr_get_monitors().monitors]
+
+    def work(self, now):
+        h = self.helper
+        there, mine = (list(h.prop(h.root, name) or []) for name in ("_GTK_WORKAREAS_D0", "_GAME_STORE_HELPER_AREAS"))
+        if there and there != mine:
+            return                                             # the desktop takes care of it
+        monitors = self.monitors()
+        state = (monitors, list(h.prop(h.root, "_NET_WORKAREA") or []))
+        if state == self.state and now < self.until and (there or self.nothing):
+            return
+        self.state, self.until = state, now + 60               # a taskbar can move without any other sign
+        areas = self.ask(monitors) if len(monitors) > 1 and switched_on("screens") else None
+        self.nothing = not areas
+        values = [n for a in areas for n in a] if areas else []
+        if values == there:
+            return
+        if not values:
+            self.take_back()
+            return
+        from Xlib import Xatom
+        for name in ("_GAME_STORE_HELPER_AREAS", "_GTK_WORKAREAS_D0"):
+            h.root.change_property(h.atom(name), Xatom.CARDINAL, 32, values)
+        h.d.sync()
+        log("free area of the screens:", ", ".join(f"{n} {a[2]}x{a[3]} at {a[0]},{a[1]}" for (n, _), a in zip(monitors, areas)))
+
+    def ask(self, monitors):
+        places = [m for _, m in monitors]
+        plasma = []
+        for name, _ in monitors:
+            try:
+                answer = subprocess.run(["busctl", "--user", "--auto-start=no", "call", "org.kde.plasmashell", "/StrutManager", "org.kde.PlasmaShell.StrutManager",
+                                         "availableScreenRect", "s", name], capture_output=True, text=True, timeout=3)
+            except (OSError, subprocess.TimeoutExpired):
+                break
+            numbers = re.fullmatch(r"\(iiii\) (-?\d+) (-?\d+) (\d+) (\d+)\s*", answer.stdout)
+            if answer.returncode or not numbers:
+                break
+            plasma.append(tuple(map(int, numbers.groups())))
+        if len(plasma) == len(monitors):
+            return fit_areas(places, plasma)
+        h = self.helper
+        bars = []
+        for number in h.prop(h.root, "_NET_CLIENT_LIST") or []:
+            w = h.d.create_resource_object("window", number)
+            bar = h.prop(w, "_NET_WM_STRUT_PARTIAL")
+            if bar and any(bar[:4]):
+                bars.append(bar)
+        size = h.root.get_geometry()
+        return areas_from_bars((size.width, size.height), places, bars) if bars else None
+
+    def take_back(self):
+        h = self.helper
+        there, mine = (list(h.prop(h.root, name) or []) for name in ("_GTK_WORKAREAS_D0", "_GAME_STORE_HELPER_AREAS"))
+        if mine and there == mine:
+            h.root.delete_property(h.atom("_GTK_WORKAREAS_D0"))
+        if mine:
+            h.root.delete_property(h.atom("_GAME_STORE_HELPER_AREAS"))
+        h.d.sync()
 
 
 class MemoryWatch:
@@ -2222,6 +2353,13 @@ def tray_blocked():
         return False
 
 
+def cmd_screens(a):
+    if a.what:
+        switch("screens", a.what == "on")
+    say("Windows programs " + (f"learn the free area of every screen. Switch it off: {NAME} screens off" if switched_on("screens") else
+                               f"do not learn the free area of every screen. Switch it on: {NAME} screens on"))
+
+
 def cmd_shrink(a):
     if a.what == "now":                                        # started by MemoryWatch
         if a.folder and re.fullmatch(r"/sys/fs/cgroup/.*/app-store-helper-\d+\.scope", a.folder):
@@ -2391,6 +2529,9 @@ def main():
     c = sub.add_parser("tray", help="make the icon of the Epic launcher next to the clock react to clicks: on or off")
     c.add_argument("what", nargs="?", choices=("on", "off"), metavar="on|off")
     c.set_defaults(do=cmd_tray)
+    c = sub.add_parser("screens", help="menus of Windows programs open where they belong, with several screens: on or off")
+    c.add_argument("what", nargs="?", choices=("on", "off"), metavar="on|off")
+    c.set_defaults(do=cmd_screens)
     c = sub.add_parser("shrink", help="a store that only sits next to the clock uses less memory: on or off")
     c.add_argument("what", nargs="?", choices=("on", "off", "now"), metavar="on|off")
     c.add_argument("folder", nargs="?", help=argparse.SUPPRESS)
