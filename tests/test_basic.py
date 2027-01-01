@@ -165,7 +165,7 @@ class Memory(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup); self.home, self.group = tmp.name + "/home", tmp.name + "/group"; os.mkdir(self.home); os.mkdir(self.group)
         class Desk: stores = gsh.load_stores()
         self.m = gsh.MemoryWatch(Desk()); self.window, self.lines, self.started = False, [], []; self.m.has_window = lambda pids: self.window; self.now = 1000.0
-        self.g = {"home": self.home, "since": self.now, "cpu": None, "next": 0, "worker": None, "squeezed": 0, "after": 0, "name": "epicgameslauncher.exe", "pids": {1}, "pure": True}
+        self.g = {"home": self.home, "since": self.now, "cpu": None, "next": 0, "worker": None, "squeezed": 0, "after": 0, "name": "epicgameslauncher.exe", "windows": None, "pids": {1}, "pure": True}
         self.put(anon=1500, cpu=0); self.swap = 7 << 30
         class Worker:
             def __init__(w, *a, **k): w.command, w.over, w.killed = a[0], None, False; self.started.append(w)
@@ -211,6 +211,17 @@ class Memory(unittest.TestCase):
              mock.patch.object(gsh, "move", lambda p, f: moved.append((p, f)) or True), mock.patch.object(self.m, "mine", lambda p, n: n != "game.exe"):
             for now in (10, 10.4, 16, 17): self.m.find(now)
         self.assertEqual(moved, [("2", "G")]); self.assertEqual(set(self.m.seen.values()), {None})
+    def test_two_stores_from_one_lutris(self):
+        """Seen on a real PC: parts of GOG landed in the group of Epic, because one Lutris had started both."""
+        names = {"1": "epicgameslauncher.exe", "2": "galaxyclient.exe", "5": "msedgewebview2.exe", "6": "qtwebengineprocess.exe", "7": "msedgewebview2.exe"}; where = {"1": "E", "2": "G", "5": self.home, "6": self.home, "7": self.home}
+        windows = {"5": "/epic", "6": "/gog", "7": "/other"}; moved = []; self.m.groups = {"E": dict(self.g, windows="/epic"), "G": dict(self.g, windows="/gog")}
+        with mock.patch.object(gsh.os, "listdir", lambda p: [*names]), mock.patch.object(gsh, "windows_program", lambda p: names[p]), mock.patch.object(gsh, "group_of", lambda p: where[p]), mock.patch.object(gsh, "windows_of", lambda p: windows[p]), \
+             mock.patch.object(gsh, "move", lambda p, f: moved.append((p, f)) or where.update({p: f}) or True), mock.patch.object(self.m, "mine", lambda p, n: True): self.m.find(10)
+        self.assertEqual(sorted(moved), [("5", "E"), ("6", "G")])
+    def test_which_windows(self):
+        for given, want in (("/tmp/a/pfx", "/tmp/a"), ("/tmp/a", "/tmp/a")):
+            p = os.posix_spawn("/bin/sleep", ["sleep", "30"], dict(os.environ, WINEPREFIX=given)); self.addCleanup(lambda p=p: (os.kill(p, 9), os.waitpid(p, 0))); time.sleep(0.1); self.assertEqual(gsh.windows_of(p), want)
+        self.assertIsNone(gsh.windows_of(99999999))
     def test_whose_browser(self):
         for name, mine in (("EpicGamesLauncher.exe", True), ("SomeGame.exe", False)):
             p = subprocess.__dict__["run"] and os.posix_spawn("/bin/sh", ["sh", "-c", "sleep 30; :", "--webview-exe-name=" + name], os.environ); self.addCleanup(lambda p=p: (os.kill(p, 9), os.waitpid(p, 0))); time.sleep(0.2); self.assertEqual(self.m.mine(p, "msedgewebview2.exe"), mine)

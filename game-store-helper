@@ -1785,6 +1785,16 @@ def group_of(pid):
         return None
 
 
+def windows_of(pid):
+    """Which "Windows" (Wine prefix) a process belongs to. Every store that was installed on its own has its own. None: not known."""
+    try:
+        with open(f"/proc/{int(pid)}/environ", "rb") as f:
+            m = re.search(rb"(?:^|\0)WINEPREFIX=([^\0]+)", f.read())
+    except OSError:
+        return None
+    return re.sub(r"/pfx$", "", os.path.realpath(os.fsdecode(m.group(1)))) if m else None
+
+
 def group_number(folder, file, key=None):
     with open(os.path.join(folder, file), encoding="ascii") as f:
         text = f.read()
@@ -1992,9 +2002,10 @@ class MemoryWatch:
             elif program and self.groups and self.mine(name, program):
                 # A browser part that was born a moment before the group was made. It is brought in while it is still small.
                 folder = group_of(name)
-                home = next((f for f, g in self.groups.items() if folder == g["home"]), None)
-                if home:
-                    move(name, home)
+                # Lutris starts several stores from one place. So the store must also have the same Windows, and there must be only one.
+                home = [f for f, g in self.groups.items() if folder == g["home"] and g["windows"] == windows_of(name)]
+                if len(home) == 1:
+                    move(name, home[0])
                 if home or folder in self.groups:
                     self.seen[name] = None
             if now > first + 5:
@@ -2028,7 +2039,8 @@ class MemoryWatch:
         self.keep(folder, home, pid, now)
 
     def keep(self, folder, home, pid, now):
-        self.groups[folder] = {"home": home, "since": now, "cpu": None, "next": now + 1, "worker": None, "squeezed": 0, "after": 0, "name": windows_program(pid)}
+        self.groups[folder] = {"home": home, "since": now, "cpu": None, "next": now + 1, "worker": None, "squeezed": 0, "after": 0,
+                               "name": windows_program(pid), "windows": windows_of(pid)}
 
     def sort_out(self, folder, g):
         """Whatever a store starts is in its group at first. A game leaves it here, less than a second after its start."""
