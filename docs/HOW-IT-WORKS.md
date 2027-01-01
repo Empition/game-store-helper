@@ -1,6 +1,6 @@
-# How it works: the messages, the pictures in the taskbar, and the tray icon of Epic
+# How it works
 
-Most of this page is about the black box around messages. The [pictures in the taskbar](#pictures-in-the-taskbar) and the [tray icon of Epic](#the-tray-icon-of-epic) are at the end. For installing and repairing stores see [Stores and settings](STORES.md).
+Most of this page is about the black box around messages. The [pictures in the taskbar](#pictures-in-the-taskbar) the [tray icon of Epic](#the-tray-icon-of-epic), the [memory](#less-memory-next-to-the-clock) and the [menus with several screens](#menus-and-several-screens) are at the end. For installing and repairing stores see [Stores and settings](STORES.md).
 
 ![Overview](how-it-works.svg)
 
@@ -66,6 +66,31 @@ No file is changed, other programs and games are never touched, and it is gone w
 
 **Limits:** Linux must allow one program of yours to change another one. `cat /proc/sys/kernel/yama/ptrace_scope` must show `0`, as on Nobara. Many systems, for example Ubuntu, show `1`: then the icon stays as it is. We do not recommend to change that setting only for this. Seen with GE-Proton 11-19 on a real PC. The same stub is in GE-Proton 10-34 and 11-7 and in UMU-Proton 10.0-4.
 
+## Less memory next to the clock
+
+**The cause:** the stores are web browsers inside. Without a window they still hold several hundred megabytes, sometimes more than one gigabyte.
+
+**What the helper does:**
+
+1. A store program gets a control group of its own, `app-store-helper-PID.scope`, made by your systemd without administrator rights. What the store starts is in that group too.
+2. Every program in the group that does not belong to a store is moved back to where it came from. So a game leaves the group less than a second after its start. If something cannot be moved, nothing is squeezed.
+3. If the store has had no window and no work for 30 seconds, the helper asks Linux to put the unused memory of that group away (`memory.reclaim`, 32 MB at a time, with idle priority). Linux compresses it in the memory (zram, zswap) or writes it to your swap.
+4. What the store needs again comes back by itself. A download or an open window stops the squeezing.
+
+**Measured** on one PC (Nobara 44, zram): Epic 832 MB, then 46 MB. The compressed memory takes some space too, so the real gain is smaller: about 1,680 MB became about 230 MB in an earlier measurement with all parts. The window opened again in about 0.1 seconds. Kingdom Come: Deliverance II had 75.7 frames per second before, 75.6 during and 75.7 after.
+
+**Limits:** it needs systemd, Linux 5.19 or later with cgroup v2, and free swap or zram of at least 1 GB more than the store uses. Otherwise the store stays as it is. Only Epic was tested with the real program. Steam is left alone.
+
+## Menus and several screens
+
+**The cause:** a Windows program asks for the free area of a screen, the part without the taskbar, to place a menu. X11 knows only one such area for all screens together (`_NET_WORKAREA`). If one screen hangs higher or has another size, this area is wrong, and a menu opens far away from its icon.
+
+**The repair:** Wine first looks for `_GTK_WORKAREAS_D0`, one area for each screen. Some desktops set it, KDE Plasma does not. The helper asks the desktop for the real areas, on KDE from Plasma itself, elsewhere from the taskbar windows, and sets it. No size is fixed in the program. When you add, move or scale a screen, it is calculated again. Values that do not fit your screens are not used.
+
+It does nothing with one screen, or if the desktop sets the areas itself. When the helper stops, it takes them back.
+
+**Limits:** Wine reads the areas when a program starts, so close a store completely and open it again after you changed your screens. The open menu of Epic may not react to Escape: choose something in it.
+
 ## Files and folders
 
 | Place | What |
@@ -94,6 +119,6 @@ enabled = no
 - `titles`: windows with these titles are messages
 - `enabled = no`: ignore a store from the built-in list
 
-The section `[settings]` is not a store. `automatic = no` there is the same as `game-store-helper auto off`, `icons = no` the same as `game-store-helper icons off`, and `tray = no` the same as `game-store-helper tray off`.
+The section `[settings]` is not a store. `automatic = no` there is the same as `game-store-helper auto off`, `icons = no` the same as `game-store-helper icons off`, `tray = no` the same as `tray off`, `screens = no` the same as `screens off`, and `shrink = no` the same as `shrink off`.
 
 After a change: `game-store-helper stop`, then `game-store-helper start`.

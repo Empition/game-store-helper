@@ -14,6 +14,8 @@
 - **GOG Galaxy updates that finish.** On Linux its update can fail with "Update Problem" and come back for ever. The helper finishes it by itself and tells you when it is done. It never closes a game.
 - **Games with their own picture in the taskbar**, also when Linux shows only a small white window for them. It works by itself, for any store.
 - **An Epic icon that works.** A double-click on the icon next to the clock opens the Epic window again, a right-click opens its menu.
+- **Stores that do not eat your memory.** A store that only sits next to the clock is squeezed: Epic went from about 800 MB to about 50 MB on our PC. It still opens at once. Your games are never squeezed.
+- **Menus in the right place**, also with several screens of any size.
 - **No more black box** around the messages of your stores. The message stays, and you can click it.
 - **Your own files are safe.** It needs no administrator rights and does not change your games. One exception: old DOS games from GOG with a black picture get one line changed in their settings file, and you can undo it.
 
@@ -75,6 +77,14 @@ Games from the other stores: ❔ not tested yet.
 
 **Not every game runs on Linux.** Some makers block it with their anti-cheat system, for example League of Legends. This helper cannot change that and does not try to. Look at [ProtonDB](https://www.protondb.com) and [Are We Anti-Cheat Yet](https://areweanticheatyet.com) before you buy.
 
+## New in 0.6.0: what was tested
+
+| Part | State |
+|---|---|
+| Epic's icon next to the clock | ✅ real PC |
+| Less memory next to the clock | ✅ real PC with Epic, also while a game was running: no lower frame rate. ❔ other stores: prepared, not tested with the real programs |
+| Menus with several screens | ✅ real PC with two screens (KDE Plasma). Other sizes, three screens and scaling: calculated in our automatic tests only |
+
 ## Which Linux desktops?
 
 | Desktop | State |
@@ -111,6 +121,10 @@ Don't trust it, check it. **One Python file**, no ready-made programs, no teleme
 
 **Tray icon in one paragraph:** the Epic launcher asks for the position of its icon at every click. Wine's `Shell_NotifyIconGetRect` is an empty stub (`E_NOTIMPL`), and the launcher then drops the click. The helper writes 24 bytes into the memory of the launcher process, so that this function answers. This is the only place where it changes a running program. It checks that it is the known stub first, never touches a game or a file, and `tray off` switches it off. [More](docs/HOW-IT-WORKS.md#the-tray-icon-of-epic).
 
+**Memory in one paragraph:** the programs of a store get a systemd scope of their own. A game that the store starts is moved out of it in less than a second. When the store has had no window and no work for 30 seconds, the helper writes to `memory.reclaim` of that group, in small steps with idle priority, and Linux moves the unused memory to zram or swap. Without swap nothing is done. [More](docs/HOW-IT-WORKS.md#less-memory-next-to-the-clock).
+
+**Several screens in one paragraph:** X11 has one free area (`_NET_WORKAREA`) for all screens together, and Wine keeps menus inside it. The helper sets `_GTK_WORKAREAS_D0`, one area for each screen, which Wine reads first. If your desktop already sets it, it is left alone. [More](docs/HOW-IT-WORKS.md#menus-and-several-screens).
+
 It was written with Claude and has **not** had an independent security review. If you can do one, please do.
 
 ### Commands
@@ -126,6 +140,8 @@ game-store-helper repair [STORE]          give stores in Lutris the tested setti
 game-store-helper auto [on | off]          repair stuck updates of GOG automatically (on at the beginning)
 game-store-helper icons [on | off]         give games their picture in the taskbar (on at the beginning)
 game-store-helper tray [on | off]          make Epic's icon next to the clock react to clicks (on at the beginning)
+game-store-helper screens [on | off]       menus open where they belong, with several screens (on at the beginning)
+game-store-helper shrink [on | off]        a store next to the clock uses less memory (on at the beginning)
 game-store-helper undo                    take back what repair changed
 game-store-helper test                    show a test message
 game-store-helper status                  the message helper: is it running, how many messages were repaired
