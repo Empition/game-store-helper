@@ -126,6 +126,47 @@ class Tray(unittest.TestCase):
         p = self.launcher(fake_shell32.dll(), r"C:\Games\Game.exe"); self.assertEqual(self.watch(), []); self.assertEqual(self.code(p)[:24], fake_shell32.STUB[:24])
         q = self.launcher(fake_shell32.dll()); self.assertEqual(self.watch(on=False), []); self.assertEqual(self.code(q)[:24], fake_shell32.STUB[:24])
 
+class Memory(unittest.TestCase):
+    """Stores next to the clock are squeezed, games never. The control groups are pretend folders here."""
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup); self.home, self.group = tmp.name + "/home", tmp.name + "/group"; os.mkdir(self.home); os.mkdir(self.group)
+        class Desk: stores = gsh.load_stores()
+        self.m = gsh.MemoryWatch(Desk()); self.window, self.lines, self.started = False, [], []; self.m.has_window = lambda pids: self.window; self.now = 1000.0
+        self.g = {"home": self.home, "since": self.now, "cpu": None, "next": 0, "worker": None, "squeezed": 0, "after": 0, "name": "epicgameslauncher.exe", "pids": {1}, "pure": True}
+        self.put(anon=1500, cpu=0); self.swap = 7 << 30
+        class Worker:
+            def __init__(w, *a, **k): w.command, w.over, w.killed = a[0], None, False; self.started.append(w)
+            def poll(w): return w.over
+            def terminate(w): w.killed = True
+        for name, new in (("log", lambda *a: self.lines.append(" ".join(map(str, a)))), ("switched_on", lambda n: True), ("swap_free", lambda: self.swap)):
+            x = mock.patch.object(gsh, name, new); x.start(); self.addCleanup(x.stop)
+        x = mock.patch.object(gsh.subprocess, "Popen", Worker); x.start(); self.addCleanup(x.stop)
+    def put(self, anon, cpu):
+        open(self.group + "/memory.stat", "w").write(f"anon {anon << 20}\nfile 5\n"); open(self.group + "/cpu.stat", "w").write(f"usage_usec {int(cpu * 1e6)}\nuser_usec 1\n")
+    def wait(self, seconds, cpu=0.0):
+        for _ in range(int(seconds / 5)): self.now += 5; used = gsh.group_number(self.group, "cpu.stat", "usage_usec") / 1e6 + cpu * 5; self.put(gsh.group_number(self.group, "memory.stat", "anon") >> 20, used); self.m.judge(self.group, self.g, self.now)
+    def test_squeeze_once(self):
+        self.wait(25); self.assertEqual(len(self.started), 0, "not at once"); self.wait(10); self.assertEqual(len(self.started), 1); self.assertEqual(self.started[0].command[2:], ["shrink", "now", self.group])
+        self.put(60, 1); self.started[0].over = 0; self.wait(1200); self.assertEqual(len(self.started), 1, "once is enough"); self.assertIn("1500 MB, now 60 MB", self.lines[0])
+        self.put(900, 1); self.wait(5); self.assertEqual(len(self.started), 2, "grown again")
+    def test_window_stops_it(self):
+        self.window = True; self.wait(300); self.assertEqual(self.started, []); self.window = False; self.wait(35); self.assertEqual(len(self.started), 1); self.window = True; self.wait(5); self.assertTrue(self.started[0].killed)
+    def test_work_swap_and_foreign_program(self):
+        self.wait(300, cpu=0.5); self.assertEqual(self.started, [], "a download is going on"); self.swap = 1 << 30; self.wait(300); self.assertEqual(self.started, [], "no room"); self.swap = 7 << 30; self.g["pure"] = False; self.wait(300); self.assertEqual(self.started, [])
+    def test_game_leaves(self):
+        names = {"11": "epicgameslauncher.exe", "12": "kingdomcome.exe", "13": "msedgewebview2.exe", "14": "galaxyclient helper.exe", "15": "python.exe", "16": ""}; moved = []
+        open(self.group + "/cgroup.procs", "w").write("\n".join(names)); real = open
+        def spy(path, mode="r", **k):
+            f = real(path, mode, **k)
+            if path == self.home + "/cgroup.procs": write = f.write; f = mock.MagicMock(wraps=f); f.__enter__.return_value.write = lambda t: (moved.append(t), write(t))
+            return f
+        with mock.patch.object(gsh, "windows_program", lambda p: names[str(p)]), mock.patch("builtins.open", spy), mock.patch.object(self.m, "mine", lambda p, n: n in self.m.names or n in gsh.STORE_PARTS or n == "msedgewebview2.exe"): self.m.sort_out(self.group, self.g)
+        self.assertEqual(moved, ["12", "15", "16"]); self.assertEqual(self.g["pids"], {11, 13, 14}); self.assertTrue(self.g["pure"])
+    def test_whose_browser(self):
+        for name, mine in (("EpicGamesLauncher.exe", True), ("SomeGame.exe", False)):
+            p = subprocess.__dict__["run"] and os.posix_spawn("/bin/sh", ["sh", "-c", "sleep 30; :", "--webview-exe-name=" + name], os.environ); self.addCleanup(lambda p=p: (os.kill(p, 9), os.waitpid(p, 0))); time.sleep(0.2); self.assertEqual(self.m.mine(p, "msedgewebview2.exe"), mine)
+        self.assertTrue(self.m.mine(1, "epicgameslauncher.exe")); self.assertFalse(self.m.mine(1, "steam.exe")); self.assertFalse(self.m.mine(1, "wineserver")); self.assertFalse(self.m.mine(1, "rdr2.exe"))
+
 class Install(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(); self.home = self.tmp.name + "/my home"; os.makedirs(self.home + "/run")

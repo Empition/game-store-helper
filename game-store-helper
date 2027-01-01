@@ -8,6 +8,7 @@
 2. It removes the black box around the pop-up messages of the stores.
 3. It gives games their picture in the taskbar, if the desktop shows only a general symbol for them.
 4. It makes the icon of the Epic launcher next to the clock react to clicks.
+5. It squeezes the memory of a store that only sits next to the clock. Games are never squeezed.
 
 Why the black box happens: a store draws its message in a large see-through window. Wine and Proton lose
 the transparency of some of these windows, so the empty part turns black and covers your screen.
@@ -119,6 +120,11 @@ GOG_LISTS = "https://cfg.gog.com/desktop-galaxy-{part}/{number}/master/files-win
 # Programs that belong to GOG Galaxy itself. Anything else in its Windows folder can be a game, and a game is never closed.
 GOG_OWN = {"galaxyclient.exe", "galaxyclient helper.exe", "galaxyclientservice.exe", "galaxycommunication.exe", "galaxyupdater.exe",
            "galaxyoverlay.exe", "gog galaxy notifications renderer.exe", "qtwebengineprocess.exe", "crashreporter.exe", "python.exe"}
+# Browser parts and services that stores bring along. Together with the programs in STORES they may be squeezed while the store has
+# no window. Any other program that a store starts can be a game: it is taken out of the store's group at once.
+STORE_PARTS = {"epicwebhelper.exe", "uplaywebcore.exe", "upcelevationservice.exe", "eacefsubprocess.exe", "eabackgroundservice.exe",
+               "ealocalhostsvc.exe", "socialclubhelper.exe", "cefsharp.browsersubprocess.exe", "wgc_renderer_host.exe"} | GOG_OWN - {"python.exe"}
+IDLE = float(os.environ.get("GSH_IDLE") or 30)     # seconds without a window and without work until a store is squeezed
 SETTINGS = "settings"  # the section of config.ini that is not a store
 PAUSE = float(os.environ.get("GSH_PAUSE") or 5)    # seconds. The tests use a shorter one
 CONNECTIONS = 256    # so many windows connections an X11 desktop allows, all programs together
@@ -639,11 +645,12 @@ class Helper:
         import select
         from Xlib import X
         busy = False
-        gog, icons, tray = GogWatch(), IconWatch(self), TrayWatch()
+        gog, icons, tray, memory = GogWatch(), IconWatch(self), TrayWatch(), MemoryWatch(self)
         while not self.stop:
             gog.look()
             icons.look()
             tray.look()
+            memory.look()
             self.d.flush()
             wait = (FAST if busy else SLOW) / 1000
             if not self.d.pending_events():
@@ -786,6 +793,7 @@ def cmd_status(_):
     say("  Taskbar icons:     ", "a game without a picture gets its own icon" if switched_on("icons") else f"switched off ({NAME} icons on)")
     say("  Epic's tray icon:  ", (f"switched off ({NAME} tray on)" if not switched_on("tray") else
                                    "not possible on this system" if tray_blocked() else "reacts to clicks"))
+    say("  Memory:            ", "a store next to the clock is squeezed" if switched_on("shrink") else f"switched off ({NAME} shrink on)")
     say("  Your settings:     ", CONFIG if os.path.exists(CONFIG) else "none")
     if os.path.exists(LOG):
         with open(LOG, encoding="utf-8", errors="replace") as f:
@@ -1627,7 +1635,7 @@ def finish_update(prefix):
 
 
 def switched_on(name):
-    """Whether the user has left something automatic on: "automatic" (updates of GOG), "icons" or "tray"."""
+    """Whether the user has left something automatic on: "automatic" (updates of GOG), "icons", "tray" or "shrink"."""
     ini = configparser.ConfigParser(interpolation=None, strict=False)
     try:
         ini.read(CONFIG, encoding="utf-8")
@@ -1757,6 +1765,170 @@ class TrayWatch:
                     here[key] = "failed"
                     log("tray icon:", type(e).__name__, e)
         self.done = here
+
+
+def group_of(pid):
+    """The folder of the control group of a process, or None."""
+    try:
+        with open(f"/proc/{int(pid)}/cgroup", encoding="utf-8") as f:
+            return next(("/sys/fs/cgroup" + line.rstrip("\n")[3:] for line in f if line.startswith("0::/")), None)
+    except OSError:
+        return None
+
+
+def group_number(folder, file, key=None):
+    with open(os.path.join(folder, file), encoding="ascii") as f:
+        text = f.read()
+    return int(next(x.split()[1] for x in text.splitlines() if x.split()[0] == key) if key else text)
+
+
+def swap_free():
+    with open("/proc/meminfo", encoding="ascii") as f:
+        return next((int(x.split()[1]) * 1024 for x in f if x.startswith("SwapFree:")), 0)
+
+
+class MemoryWatch:
+    """A store that only sits next to the clock still holds one to two gigabytes. Linux can compress memory that nobody uses (zram) or put
+    it into the swap. This puts the programs of a store, never a game, into a control group of their own, and asks Linux to squeeze
+    that group when the store has had no window and no work for a while. What is needed again comes back by itself."""
+    def __init__(self, helper):
+        self.helper, self.groups, self.seen, self.broken = helper, {}, {}, False
+        self.names = {name for s in helper.stores.values() for name in s["programs"]} - BACKGROUND
+        self.names -= set().union(*(s["programs"] for s in helper.stores.values() if "steam.exe" in s["programs"])) if helper.stores else set()
+
+    def mine(self, pid, program):
+        """Is this a program of a store, and not a game? The browser part of Windows also serves other programs."""
+        if program == "msedgewebview2.exe":
+            try:
+                with open(f"/proc/{int(pid)}/cmdline", "rb") as f:
+                    m = re.search(rb"--webview-exe-name=\"?([^\"\0 ]+)", f.read())
+                return not m or m.group(1).decode("utf-8", "replace").lower() in self.names
+            except OSError:
+                return False
+        return program in self.names or program in STORE_PARTS
+
+    def look(self):
+        if self.broken:
+            return
+        now = time.monotonic()
+        try:
+            self.find(now)
+            for folder, g in list(self.groups.items()):
+                if not os.path.isdir(folder):                  # the store has ended
+                    del self.groups[folder]
+                    continue
+                self.sort_out(folder, g)
+                if now >= g["next"]:
+                    g["next"] = now + min(5, IDLE / 3)
+                    self.judge(folder, g, now)
+        except Exception as e:                                 # the messages of the stores are more important
+            log("memory of the stores:", type(e).__name__, e)
+            self.broken = True
+
+    def find(self, now):
+        """New processes only. A new one gets its final name a moment later, so it is looked at for five seconds."""
+        present = {n for n in os.listdir("/proc") if n.isdigit()}
+        self.seen = {n: t for n, t in self.seen.items() if n in present}
+        for name in present:
+            first = self.seen.setdefault(name, now)
+            if first is None or windows_program(name) not in self.names:
+                if first is not None and now > first + 5:
+                    self.seen[name] = None
+                continue
+            self.seen[name] = None
+            folder = group_of(name)
+            if folder and folder not in self.groups and switched_on("shrink"):
+                self.new_group(name, folder, now)
+
+    def new_group(self, pid, home, now):
+        unit = f"app-store-helper-{pid}.scope"
+        text = "Game store " + windows_program(pid)
+        try:
+            done = subprocess.run(["busctl", "--user", "--quiet", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager",
+                                   "StartTransientUnit", "ssa(sv)a(sa(sv))", unit, "fail", "3", "PIDs", "au", "1", str(pid), "Slice", "s", "app.slice",
+                                   "Description", "s", text, "0"], capture_output=True, text=True, timeout=5)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            done = subprocess.CompletedProcess([], 1, "", str(e))
+        end = time.monotonic() + 2
+        while done.returncode == 0 and group_of(pid) in (home, None) and os.path.exists(f"/proc/{pid}") and time.monotonic() < end:
+            time.sleep(0.02)
+        folder = group_of(pid)
+        if folder in (home, None) or not folder.endswith(unit):
+            if os.path.exists(f"/proc/{pid}"):
+                log("memory of the store stays as it is, no group of its own:", done.stderr.strip()[:200])
+            return
+        self.groups[folder] = {"home": home, "since": now, "cpu": None, "next": now + 1, "worker": None, "squeezed": 0, "after": 0, "name": windows_program(pid)}
+
+    def sort_out(self, folder, g):
+        """Whatever a store starts is in its group at first. A game leaves it here, less than a second after its start."""
+        with open(os.path.join(folder, "cgroup.procs"), encoding="ascii") as f:
+            pids = f.read().split()
+        g["pids"], g["pure"] = set(), True
+        for pid in pids:
+            program = windows_program(pid)
+            if self.mine(pid, program):
+                g["pids"].add(int(pid))
+                continue
+            try:
+                with open(os.path.join(g["home"], "cgroup.procs"), "w", encoding="ascii") as f:
+                    f.write(pid)
+            except OSError:
+                if os.path.exists(f"/proc/{pid}"):
+                    g["pure"] = False                          # cannot be taken out: then nothing is squeezed
+
+    def has_window(self, pids):
+        h = self.helper
+        for number in h.prop(h.root, "_NET_CLIENT_LIST") or []:
+            pid = h.prop(h.d.create_resource_object("window", number), "_NET_WM_PID")
+            if pid and pid[0] in pids:
+                return True
+        return False
+
+    def judge(self, folder, g, now):
+        working = g["worker"] and g["worker"].poll() is None
+        cpu = group_number(folder, "cpu.stat", "usage_usec")
+        busy = g["cpu"] is not None and (cpu - g["cpu"][1]) / 1e6 > 0.10 * (now - g["cpu"][0])    # for example a download
+        g["cpu"] = (now, cpu)
+        if self.has_window(g["pids"]) or not g["pure"]:
+            g["since"], g["squeezed"] = now, 0
+            if working:
+                g["worker"].terminate()
+            return
+        if working:
+            return
+        size = group_number(folder, "memory.stat", "anon")
+        if g["worker"]:
+            g["worker"], g["after"] = None, size
+            log(f"squeezed, {g['name']} is next to the clock: {g['before'] >> 20} MB, now {size >> 20} MB")
+        if busy:
+            g["since"] = now
+        if now < g["since"] + IDLE or not switched_on("shrink"):
+            return
+        # Once is enough, unless the store has grown a lot since then
+        if g["squeezed"] and (now < g["squeezed"] + 600 or size < g["after"] + (200 << 20)):
+            return
+        if size < 100 << 20 or swap_free() < size + (1 << 30):
+            return
+        g["squeezed"], g["before"] = now, size
+        g["worker"] = subprocess.Popen([sys.executable, os.path.realpath(__file__), "shrink", "now", folder], cwd="/",
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def squeeze(folder):
+    """In small steps and only with processor time that nobody else wants, so that a game does not notice it."""
+    try:
+        os.sched_setscheduler(0, os.SCHED_IDLE, os.sched_param(0))
+    except (OSError, AttributeError):
+        os.nice(19)
+    for _ in range(200):
+        if group_number(folder, "memory.stat", "anon") < 50 << 20 or swap_free() < 1 << 30:
+            return
+        try:
+            with open(os.path.join(folder, "memory.reclaim"), "w", encoding="ascii") as f:
+                f.write(str(32 << 20))
+        except BlockingIOError:                                # less than asked for, the rest is in use
+            return
+        time.sleep(0.05)
 
 
 class IconWatch:
@@ -2015,6 +2187,17 @@ def tray_blocked():
         return False
 
 
+def cmd_shrink(a):
+    if a.what == "now":                                        # started by MemoryWatch
+        if a.folder and re.fullmatch(r"/sys/fs/cgroup/.*/app-store-helper-\d+\.scope", a.folder):
+            squeeze(a.folder)
+        return
+    if a.what:
+        switch("shrink", a.what == "on")
+    say("A store that only sits next to the clock " + (f"uses less memory. Switch it off: {NAME} shrink off" if switched_on("shrink") else
+                                                        f"keeps all its memory. Switch it on: {NAME} shrink on"))
+
+
 def cmd_auto(a):
     if a.what == "now":                                        # started by GogWatch
         os.makedirs(RUNTIME, exist_ok=True)
@@ -2173,6 +2356,10 @@ def main():
     c = sub.add_parser("tray", help="make the icon of the Epic launcher next to the clock react to clicks: on or off")
     c.add_argument("what", nargs="?", choices=("on", "off"), metavar="on|off")
     c.set_defaults(do=cmd_tray)
+    c = sub.add_parser("shrink", help="a store that only sits next to the clock uses less memory: on or off")
+    c.add_argument("what", nargs="?", choices=("on", "off", "now"), metavar="on|off")
+    c.add_argument("folder", nargs="?", help=argparse.SUPPRESS)
+    c.set_defaults(do=cmd_shrink)
     sub.add_parser("undo", help="take back what repair changed").set_defaults(do=cmd_undo)
     c = sub.add_parser("test", help="show a test message")
     c.add_argument("--seconds", type=int, default=20)
