@@ -5,7 +5,7 @@
 - GOG Galaxy, and its games, start every time. Before, a start could end after a few seconds without a word. The cause: GOG leaves its process number in a lock file, and Wine often gives the next GOG the same number, so GOG believes that it is already open. The helper removes the old lock when GOG has ended. This works by itself
 - New: `shortcuts on`. The shortcuts that Lutris made on your desktop and in the start menu then start through the helper. A message tells you that the store is starting, a second click does not start it twice, and a click while it only sits next to the clock opens its window. `shortcuts off` puts them back
 - If GOG is open but shows no window, such a shortcut closes it and opens it again. Never while one of its games is open
-- Red Dead Redemption 2 from Epic starts every time through such a shortcut. Before, it hung without a window whenever Epic was already open, also when you had just played it. The helper closes Epic first, and the game opens it again. If another game of Epic is open, nothing is closed and a message tells you
+- Red Dead Redemption 2 from Epic now also starts when Epic is already open, through such a shortcut. Before, it hung without a window whenever Epic was already open, also when you had just played it. The helper closes Epic first, and the game opens it again. If another game of Epic is open, nothing is closed and a message tells you
 
 ## 0.6.0
 
