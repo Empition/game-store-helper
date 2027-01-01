@@ -14,7 +14,7 @@
 - **GOG Galaxy updates that finish.** On Linux its update can fail with "Update Problem" and come back for ever. The helper finishes it by itself and tells you when it is done. It never closes a game.
 - **Games with their own picture in the taskbar**, also when Linux shows only a small white window for them. It works by itself, for any store.
 - **An Epic icon that works.** A double-click on the icon next to the clock opens the Epic window again, a right-click opens its menu.
-- **Stores that do not eat your memory.** A store that only sits next to the clock is squeezed: Epic went from about 800 MB to about 50 MB on our PC. It still opens at once. Your games are never squeezed.
+- **Stores that do not eat your memory.** A store that only sits next to the clock is squeezed: Epic's own memory went from about 800 MB to about 50 MB on our PC, plus about 100 MB for the compressed copy. It still opens at once. Your games are never squeezed.
 - **Menus in the right place**, also with several screens of any size.
 - **No more black box** around the messages of your stores. The message stays, and you can click it.
 - **Your own files are safe.** It needs no administrator rights and does not change your games. One exception: old DOS games from GOG with a black picture get one line changed in their settings file, and you can undo it.

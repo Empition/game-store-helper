@@ -77,7 +77,7 @@ No file is changed, other programs and games are never touched, and it is gone w
 3. If the store has had no window and no work for 30 seconds, the helper asks Linux to put the unused memory of that group away (`memory.reclaim`, 32 MB at a time, with idle priority). Linux compresses it in the memory (zram, zswap) or writes it to your swap.
 4. What the store needs again comes back by itself. A download or an open window stops the squeezing.
 
-**Measured** on one PC (Nobara 44, zram): Epic 832 MB, then 46 MB. The compressed memory takes some space too, so the real gain is smaller: about 1,680 MB became about 230 MB in an earlier measurement with all parts. The window opened again in about 0.1 seconds. Kingdom Come: Deliverance II had 75.7 frames per second before, 75.6 during and 75.7 after.
+**Measured** on one PC (Nobara 44, zram): Epic's own memory was 832 MB, then 46 MB. Two things are not in that number: the compressed copy, here about 100 MB, and the program files that Linux keeps cached from the disk, here about 450 MB. Linux drops such files by itself as soon as something else needs the space, so a system monitor can show more than is really taken away from your game. The window opened again in about 0.1 seconds. Kingdom Come: Deliverance II had 75.7 frames per second before, 75.6 during and 75.7 after.
 
 **Limits:** it needs systemd, Linux 5.19 or later with cgroup v2, and free swap or zram of at least 1 GB more than the store uses. Otherwise the store stays as it is. Only Epic was tested with the real program. Steam is left alone.
 
