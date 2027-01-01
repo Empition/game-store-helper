@@ -126,6 +126,18 @@ class Tray(unittest.TestCase):
         p = self.launcher(fake_shell32.dll(), r"C:\Games\Game.exe"); self.assertEqual(self.watch(), []); self.assertEqual(self.code(p)[:24], fake_shell32.STUB[:24])
         q = self.launcher(fake_shell32.dll()); self.assertEqual(self.watch(on=False), []); self.assertEqual(self.code(q)[:24], fake_shell32.STUB[:24])
 
+class WindowNumbers(unittest.TestCase):
+    def test_number_given_out_again(self):
+        """X11 uses the number of a closed window again. The new window must not get the picture of the old one."""
+        class Helper:
+            root, pid = "root", [10]
+            class d:
+                create_resource_object = staticmethod(lambda kind, number: number)
+            def prop(self, w, name): return [7] if name == "_NET_CLIENT_LIST" else self.pid
+        h = Helper(); watch = gsh.IconWatch(h); seen = []; watch.repair = lambda w, k: seen.append(k["data"])
+        watch.look(); watch.windows[7].update(since=-9, data="picture of the old game"); watch.next = 0; watch.look(); self.assertEqual(seen, ["picture of the old game"])
+        h.pid = [11]; watch.next = 0; watch.look(); self.assertIsNone(watch.windows[7]["data"]); watch.windows[7]["since"] = -9; watch.next = 0; watch.look(); self.assertEqual(seen[1:], [None])
+
 class Screens(unittest.TestCase):
     """The free area of every screen, for many kinds of desks. No real screen is needed."""
     def test_sizes_and_heights(self):

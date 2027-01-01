@@ -6,6 +6,7 @@
 - For this the helper changes one small function in the memory of the running launcher. No file is changed, and games are never touched. `tray off` switches it off, `tray on` switches it on again. [How it works](docs/HOW-IT-WORKS.md#the-tray-icon-of-epic)
 - A store that only sits next to the clock uses far less memory. Epic went from about 800 MB to about 50 MB on our PC, and its window still opens at once. Games are never squeezed. `shrink off` switches it off, `shrink on` switches it on again. [How it works](docs/HOW-IT-WORKS.md#less-memory-next-to-the-clock)
 - With several screens, menus of Windows programs open where they belong. Before, the menu of Epic's icon could open in the middle of the screen. This adapts itself to any number, size, position and scaling of screens. `screens off` switches it off, `screens on` switches it on again. [How it works](docs/HOW-IT-WORKS.md#menus-and-several-screens)
+- Fixed: in rare cases a new window could get the taskbar picture of a game that had just been closed
 
 ## 0.5.0
 

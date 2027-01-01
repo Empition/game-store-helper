@@ -2006,6 +2006,9 @@ class MemoryWatch:
                 parent = group_of(f.read().rsplit(b")", 1)[1].split()[1])      # where the base of Wine is
             self.keep(home, parent if parent and parent != home else "/nowhere", pid, now)
             return
+        if not os.path.isdir("/run/systemd/system"):           # the same test as systemd's own sd_booted()
+            log("memory of the store stays as it is, this system has no systemd")
+            return
         unit = f"app-store-helper-{pid}.scope"
         text = "Game store " + windows_program(pid)
         try:
@@ -2117,7 +2120,14 @@ class IconWatch:
         self.windows = {n: k for n, k in self.windows.items() if n in present}
         for number in present:
             # First seen, still to do. The game gets two seconds to bring a picture of its own.
-            k = self.windows.setdefault(number, {"since": now, "open": True, "data": None})
+            # X11 gives a number out again, so a window is only the same one if it also belongs to the same process.
+            try:
+                pid = h.prop(h.d.create_resource_object("window", number), "_NET_WM_PID")
+            except (error.XError, AttributeError):
+                continue
+            if number in self.windows and self.windows[number]["pid"] != pid:
+                del self.windows[number]
+            k = self.windows.setdefault(number, {"since": now, "open": True, "data": None, "pid": pid})
             if not k["open"] or now < k["since"] + 2:
                 continue
             try:
@@ -2152,7 +2162,6 @@ class IconWatch:
             k["data"] = icon_data(game_icon(exe))
             log("taskbar icon for:", program)
         w.change_property(name, Xatom.CARDINAL, 32, k["data"])
-
 
     def general(self, pid, size, raw):
         """Is this Wine's own symbol for a program without an icon? Every Wine has it in its user32.dll."""
