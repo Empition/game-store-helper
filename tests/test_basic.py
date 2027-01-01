@@ -164,6 +164,12 @@ class Memory(unittest.TestCase):
             return f
         with mock.patch.object(gsh, "windows_program", lambda p: names[str(p)]), mock.patch("builtins.open", spy), mock.patch.object(self.m, "mine", lambda p, n: n in self.m.names or n in gsh.STORE_PARTS or n == "msedgewebview2.exe"): self.m.sort_out(self.group, self.g)
         self.assertEqual(moved, ["12", "15", "16"]); self.assertEqual(self.g["pids"], {11, 13, 14}); self.assertTrue(self.g["pure"])
+    def test_helper_starts_again(self):
+        old = "/sys/fs/cgroup/user.slice/app.slice/app-store-helper-77.scope"
+        with mock.patch.object(gsh, "group_of", lambda p: "/sys/fs/cgroup/user.slice/app.slice/app-lutris.scope"): self.m.new_group(os.getpid(), old, 5)
+        self.assertEqual(self.m.groups[old]["home"], "/sys/fs/cgroup/user.slice/app.slice/app-lutris.scope")
+        with mock.patch.object(gsh, "group_of", lambda p: old): self.m.new_group(os.getpid(), old, 5)
+        self.assertEqual(self.m.groups[old]["home"], "/nowhere")
     def test_whose_browser(self):
         for name, mine in (("EpicGamesLauncher.exe", True), ("SomeGame.exe", False)):
             p = subprocess.__dict__["run"] and os.posix_spawn("/bin/sh", ["sh", "-c", "sleep 30; :", "--webview-exe-name=" + name], os.environ); self.addCleanup(lambda p=p: (os.kill(p, 9), os.waitpid(p, 0))); time.sleep(0.2); self.assertEqual(self.m.mine(p, "msedgewebview2.exe"), mine)

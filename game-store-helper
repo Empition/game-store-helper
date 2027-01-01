@@ -1850,6 +1850,11 @@ class MemoryWatch:
                 self.new_group(name, folder, now)
 
     def new_group(self, pid, home, now):
+        if re.search(r"/app-store-helper-\d+\.scope$", home):  # made before the helper was started again
+            with open(f"/proc/{int(pid)}/stat", "rb") as f:
+                parent = group_of(f.read().rsplit(b")", 1)[1].split()[1])      # where the base of Wine is
+            self.keep(home, parent if parent and parent != home else "/nowhere", pid, now)
+            return
         unit = f"app-store-helper-{pid}.scope"
         text = "Game store " + windows_program(pid)
         try:
@@ -1866,6 +1871,9 @@ class MemoryWatch:
             if os.path.exists(f"/proc/{pid}"):
                 log("memory of the store stays as it is, no group of its own:", done.stderr.strip()[:200])
             return
+        self.keep(folder, home, pid, now)
+
+    def keep(self, folder, home, pid, now):
         self.groups[folder] = {"home": home, "since": now, "cpu": None, "next": now + 1, "worker": None, "squeezed": 0, "after": 0, "name": windows_program(pid)}
 
     def sort_out(self, folder, g):
