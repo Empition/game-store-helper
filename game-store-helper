@@ -7,6 +7,7 @@
    sharp text, working game installations, no needless background programs.
 2. It removes the black box around the pop-up messages of the stores.
 3. It gives games their picture in the taskbar, if the desktop shows only a general symbol for them.
+4. It makes the icon of the Epic launcher next to the clock react to clicks.
 
 Why the black box happens: a store draws its message in a large see-through window. Wine and Proton lose
 the transparency of some of these windows, so the empty part turns black and covers your screen.
@@ -38,7 +39,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 NAME = "game-store-helper"
 HOME = os.path.expanduser("~")
 CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), NAME)
@@ -638,10 +639,11 @@ class Helper:
         import select
         from Xlib import X
         busy = False
-        gog, icons = GogWatch(), IconWatch(self)
+        gog, icons, tray = GogWatch(), IconWatch(self), TrayWatch()
         while not self.stop:
             gog.look()
             icons.look()
+            tray.look()
             self.d.flush()
             wait = (FAST if busy else SLOW) / 1000
             if not self.d.pending_events():
@@ -782,6 +784,8 @@ def cmd_status(_):
     say("  Stores:            ", ", ".join(load_stores()))
     say("  GOG updates:       ", "a stuck update is repaired automatically" if switched_on("automatic") else f"not automatic (by hand: {NAME} repair gog)")
     say("  Taskbar icons:     ", "a game without a picture gets its own icon" if switched_on("icons") else f"switched off ({NAME} icons on)")
+    say("  Epic's tray icon:  ", (f"switched off ({NAME} tray on)" if not switched_on("tray") else
+                                   "not possible on this system" if tray_blocked() else "reacts to clicks"))
     say("  Your settings:     ", CONFIG if os.path.exists(CONFIG) else "none")
     if os.path.exists(LOG):
         with open(LOG, encoding="utf-8", errors="replace") as f:
@@ -1623,7 +1627,7 @@ def finish_update(prefix):
 
 
 def switched_on(name):
-    """Whether the user has left something automatic on: "automatic" (updates of GOG) or "icons"."""
+    """Whether the user has left something automatic on: "automatic" (updates of GOG), "icons" or "tray"."""
     ini = configparser.ConfigParser(interpolation=None, strict=False)
     try:
         ini.read(CONFIG, encoding="utf-8")
@@ -1666,6 +1670,93 @@ class GogWatch:
         except Exception as e:                                 # the messages of the stores are more important
             log("cannot look after GOG Galaxy:", e)
             self.next = now + 600
+
+
+def process_start(pid):
+    """When a process was started. Together with its number it is never given twice."""
+    with open(f"/proc/{int(pid)}/stat", "rb") as f:
+        return int(f.read().rsplit(b")", 1)[1].split()[19])
+
+
+def repair_tray(pid):
+    """The Epic launcher asks Windows where its icon next to the clock is, at every click on it. In Wine the function for that,
+    Shell_NotifyIconGetRect in shell32.dll, is empty and only says "not implemented". Then the launcher ignores the click.
+    This puts an answer there, in the memory of this one process. No file is changed, and it is gone when the launcher ends.
+    Returns a word for the log, or None if Wine's file is not loaded yet."""
+    answer = bytes.fromhex("48c70200000000" "48b81800000018000000" "48894208" "31c0" "c3")   # *rect = {0, 0, 24, 24}; return S_OK;
+    nothing = bytes.fromhex("b801400080")                      # mov eax, E_NOTIMPL
+    with open(f"/proc/{int(pid)}/maps", encoding="utf-8", errors="replace") as f:
+        parts = [line.rstrip("\n").split(None, 5) for line in f]
+    starts = [int(x[0].split("-")[0], 16) for x in parts if len(x) > 5 and x[5].lower().endswith("/x86_64-windows/shell32.dll")]
+    if not starts:
+        return None
+    base = min(starts)
+    with open(f"/proc/{int(pid)}/mem", "r+b", 0) as memory:
+        def read(at, size):
+            memory.seek(at)
+            data = memory.read(size)
+            if len(data) != size:
+                raise ValueError("cannot read the memory")
+            return data
+
+        def number(at, kind="<I"):
+            return struct.unpack(kind, read(at, struct.calcsize(kind)))[0]
+        head = base + number(base + 0x3c)
+        if read(base, 2) != b"MZ" or read(head, 4) != b"PE\0\0" or number(head + 24, "<H") != 0x20b:
+            raise ValueError("not a 64-bit Windows file")
+        table = base + number(head + 24 + 112)
+        functions, names, places = (base + number(table + at) for at in (28, 32, 36))
+        wanted = b"Shell_NotifyIconGetRect\0"
+        for i in range(min(number(table + 24), 20000)):
+            if read(base + number(names + 4 * i), len(wanted)) == wanted:
+                at = base + number(functions + 4 * number(places + 2 * i, "<H"))
+                break
+        else:
+            raise ValueError("the function is missing")
+        code = read(at, 96)
+        if code.startswith(answer):
+            return "done before"
+        # Only the known empty function: both of its ends say "not implemented" and go back. Anything else is left alone,
+        # for example when a later Wine can answer by itself.
+        if not code.startswith(bytes.fromhex("554889e5")) or code.count(nothing + bytes.fromhex("4883c4305dc3")) != 2:
+            return "not needed or not known, left alone"
+        memory.seek(at)
+        memory.write(answer)
+        return "repaired" if read(at, len(answer)) == answer else "failed"
+
+
+class TrayWatch:
+    """Repairs the tray icon of the Epic launcher, once for every start of the launcher. See repair_tray."""
+    PROGRAMS = ("epicgameslauncher.exe",)
+
+    def __init__(self):
+        self.next, self.done = 0, {}
+
+    def look(self):
+        now = time.monotonic()
+        if now < self.next:
+            return
+        self.next = now + 3
+        here = {}
+        for name in os.listdir("/proc"):
+            if not name.isdigit() or windows_program(name) not in self.PROGRAMS:
+                continue
+            try:
+                key = (name, process_start(name))
+                if self.done.get(key) or not switched_on("tray"):
+                    here[key] = self.done.get(key, "")
+                    continue
+                here[key] = repair_tray(name) or ""
+                if here[key]:
+                    log("tray icon of", windows_program(name) + ":", here[key])
+            except PermissionError:
+                here[key] = "not allowed"
+                log("tray icon: this system does not let one program change another one (kernel.yama.ptrace_scope)")
+            except (OSError, ValueError, IndexError, struct.error) as e:
+                if os.path.exists("/proc/" + name):            # else it has just ended
+                    here[key] = "failed"
+                    log("tray icon:", type(e).__name__, e)
+        self.done = here
 
 
 class IconWatch:
@@ -1902,6 +1993,28 @@ def cmd_icons(a):
     say("Games without a picture in the taskbar " + (f"get their own icon. Switch it off: {NAME} icons off" if switched_on("icons") else f"stay as they are. Switch it on: {NAME} icons on"))
 
 
+def cmd_tray(a):
+    if a.what:
+        switch("tray", a.what == "on")
+    if switched_on("tray"):
+        say(f"The icon of the Epic launcher next to the clock reacts to clicks. Switch it off: {NAME} tray off")
+        if tray_blocked():
+            say(TRAY_BLOCKED)
+    else:
+        say(f"The icon of the Epic launcher is not repaired when Epic starts the next time. Switch it on: {NAME} tray on")
+
+
+TRAY_BLOCKED = "But your system does not allow it (kernel.yama.ptrace_scope is not 0). See docs/HOW-IT-WORKS.md"
+
+
+def tray_blocked():
+    try:
+        with open("/proc/sys/kernel/yama/ptrace_scope", encoding="ascii") as f:
+            return f.read().strip() != "0"
+    except OSError:
+        return False
+
+
 def cmd_auto(a):
     if a.what == "now":                                        # started by GogWatch
         os.makedirs(RUNTIME, exist_ok=True)
@@ -2057,6 +2170,9 @@ def main():
     c = sub.add_parser("icons", help="give games their picture in the taskbar: on or off")
     c.add_argument("what", nargs="?", choices=("on", "off"), metavar="on|off")
     c.set_defaults(do=cmd_icons)
+    c = sub.add_parser("tray", help="make the icon of the Epic launcher next to the clock react to clicks: on or off")
+    c.add_argument("what", nargs="?", choices=("on", "off"), metavar="on|off")
+    c.set_defaults(do=cmd_tray)
     sub.add_parser("undo", help="take back what repair changed").set_defaults(do=cmd_undo)
     c = sub.add_parser("test", help="show a test message")
     c.add_argument("--seconds", type=int, default=20)

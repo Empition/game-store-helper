@@ -1,6 +1,6 @@
-# How it works: the messages, and the pictures in the taskbar
+# How it works: the messages, the pictures in the taskbar, and the tray icon of Epic
 
-Most of this page is about the black box around messages. The [pictures in the taskbar](#pictures-in-the-taskbar) are at the end. For installing and repairing stores see [Stores and settings](STORES.md).
+Most of this page is about the black box around messages. The [pictures in the taskbar](#pictures-in-the-taskbar) and the [tray icon of Epic](#the-tray-icon-of-epic) are at the end. For installing and repairing stores see [Stores and settings](STORES.md).
 
 ![Overview](how-it-works.svg)
 
@@ -52,6 +52,20 @@ We do not use the X11 *bounding* shape. It would cut the window, but Xwayland th
 
 No file is changed, and it ends with the window. **Limits:** if a shortcut in your start menu belongs to the window (`StartupWMClass`), KDE and GNOME show the picture of the shortcut. The window manager Openbox gives such windows a symbol of its own, and the helper does not replace that. Seen with real games on KDE Plasma (Wayland): Cyberpunk 2077 repaired, Hogwarts Legacy brings its own picture and was left alone.
 
+## The tray icon of Epic
+
+**The cause:** the Epic launcher (2026 version) is made with Tauri. At every click on its icon next to the clock, Tauri asks Windows where that icon is (`Shell_NotifyIconGetRect` in `shell32.dll`). If there is no answer, it drops the click. In Wine this function is an empty stub that returns `E_NOTIMPL`, so left click, double-click and right-click all do nothing. You notice it most after starting a game from a shortcut, because Epic then stays hidden.
+
+**The repair:** every three seconds the helper looks for a new process `EpicGamesLauncher.exe`. Once for each start of the launcher it
+
+1. finds Wine's `shell32.dll` and the function in the memory of that process (`/proc/PID/maps`, `/proc/PID/mem`),
+2. compares the code there with the known empty stub. Anything else is left alone, for example a later Wine that has a real answer,
+3. writes 24 bytes there: *the icon is at 0, 0, 24, 24, and that is fine*. Epic uses the place of the mouse to open its menu, not this answer.
+
+No file is changed, other programs and games are never touched, and it is gone when the launcher ends. It is the only place where the helper changes a running program: see `repair_tray()`. The log says whether it worked.
+
+**Limits:** Linux must allow one program of yours to change another one. `cat /proc/sys/kernel/yama/ptrace_scope` must show `0`, as on Nobara. Many systems, for example Ubuntu, show `1`: then the icon stays as it is. We do not recommend to change that setting only for this. Seen with GE-Proton 11-19 on a real PC. The same stub is in GE-Proton 10-34 and 11-7 and in UMU-Proton 10.0-4.
+
 ## Files and folders
 
 | Place | What |
@@ -80,6 +94,6 @@ enabled = no
 - `titles`: windows with these titles are messages
 - `enabled = no`: ignore a store from the built-in list
 
-The section `[settings]` is not a store. `automatic = no` there is the same as `game-store-helper auto off`, and `icons = no` the same as `game-store-helper icons off`.
+The section `[settings]` is not a store. `automatic = no` there is the same as `game-store-helper auto off`, `icons = no` the same as `game-store-helper icons off`, and `tray = no` the same as `game-store-helper tray off`.
 
 After a change: `game-store-helper stop`, then `game-store-helper start`.

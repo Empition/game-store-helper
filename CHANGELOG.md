@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.0
+
+- The icon of the Epic launcher next to the clock reacts to clicks again: double-click opens the window, right-click opens the menu. Before, every click was ignored under Wine and Proton. This works by itself at every start of Epic
+- For this the helper changes one small function in the memory of the running launcher. No file is changed, and games are never touched. `tray off` switches it off, `tray on` switches it on again. [How it works](docs/HOW-IT-WORKS.md#the-tray-icon-of-epic)
+
 ## 0.5.0
 
 - Games get their own picture in the taskbar. Some games, for example Cyberpunk 2077, showed only a small white window there. This works by itself, for any game from any store

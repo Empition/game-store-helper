@@ -4,7 +4,7 @@ import importlib.machinery, importlib.util, os, subprocess, sys, tempfile, time,
 from unittest import mock
 from PIL import Image, ImageDraw
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import fake_exe
+import fake_exe, fake_shell32
 PROGRAM = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "game-store-helper")
 sys.dont_write_bytecode = True
 loader = importlib.machinery.SourceFileLoader("gsh", PROGRAM)
@@ -92,6 +92,39 @@ class GamesFolder(unittest.TestCase):
                 self.assertTrue(gsh.set_games_folder("ubisoft", t)); new = open(p).read(); self.assertEqual(new.count("game_installation_path: G:/"), 1, new); self.assertEqual(new.count("misc:"), 1); self.assertNotIn("C:/old", new)
                 for line in (old or "").splitlines():
                     if "old" not in line: self.assertIn(line, new.splitlines())
+
+class Tray(unittest.TestCase):
+    """The repair of Epic's tray icon, in a pretend launcher that has a pretend shell32.dll in its memory."""
+    def launcher(self, content, program=r"C:\Epic\EpicGamesLauncher.exe"):
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup); os.makedirs(tmp.name + "/x86_64-windows"); self.file = tmp.name + "/x86_64-windows/shell32.dll"
+        with open(self.file, "wb") as f: f.write(content)
+        p = subprocess.Popen([program, fake_shell32.__file__, self.file], executable=sys.executable, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: (p.kill(), p.wait(), p.stdin.close(), p.stdout.close())); self.assertEqual(p.stdout.readline(), "ready\n"); return p
+    def code(self, p): p.stdin.write("\n"); p.stdin.flush(); return bytes.fromhex(p.stdout.readline())
+    def watch(self, on=True):
+        w = gsh.TrayWatch(); lines = []
+        with mock.patch.object(gsh, "log", lambda *a: lines.append(" ".join(map(str, a)))), mock.patch.object(gsh, "switched_on", lambda n: on):
+            for _ in range(3): w.next = 0; w.look()
+        return lines
+    def test_repair(self):
+        p = self.launcher(fake_shell32.dll()); lines = self.watch(); self.assertEqual(len([x for x in lines if "repaired" in x]), 1, lines)
+        code = self.code(p); self.assertEqual(code[:24].hex(), "48c7020000000048b818000000180000004889420831c0c3"); self.assertEqual(code[24:96], fake_shell32.STUB[24:96])
+        with open(self.file, "rb") as f: self.assertEqual(f.read(), fake_shell32.dll(), "the file must stay as it is")
+        self.assertEqual(gsh.repair_tray(p.pid), "done before")
+    def test_it_runs(self):
+        """The 24 bytes, run by the processor: they must fill in the place and return 0."""
+        import ctypes, mmap, platform
+        if platform.machine() != "x86_64": self.skipTest("only for x86-64")
+        p = self.launcher(fake_shell32.dll()); gsh.repair_tray(p.pid); code = self.code(p)[:24]
+        m = mmap.mmap(-1, 4096, prot=mmap.PROT_READ | mmap.PROT_WRITE | mmap.PROT_EXEC); m.write(bytes.fromhex("4889f2") + code)      # Linux gives the second value in rsi, Windows in rdx
+        rect = (ctypes.c_int32 * 6)(*[7] * 6); at = ctypes.addressof(ctypes.c_char.from_buffer(m))
+        self.assertEqual(ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)(at)(None, ctypes.addressof(rect)), 0); self.assertEqual(list(rect), [0, 0, 24, 24, 7, 7])
+    def test_left_alone(self):
+        for content, word in ((fake_shell32.dll(b"\x55\x48\x89\xe5" + b"\x31\xc0\x5d\xc3" * 30), "left alone"), (fake_shell32.dll(name=b"SomethingElseOfThatSize"), "missing"), (b"MZ" + bytes(0x2fff), "not a 64-bit")):
+            p = self.launcher(content); before = self.code(p); lines = self.watch(); self.assertEqual(len([x for x in lines if word in x]), 1, (word, lines)); self.assertEqual(self.code(p), before); p.kill(); p.wait()
+    def test_others_and_off(self):
+        p = self.launcher(fake_shell32.dll(), r"C:\Games\Game.exe"); self.assertEqual(self.watch(), []); self.assertEqual(self.code(p)[:24], fake_shell32.STUB[:24])
+        q = self.launcher(fake_shell32.dll()); self.assertEqual(self.watch(on=False), []); self.assertEqual(self.code(q)[:24], fake_shell32.STUB[:24])
 
 class Install(unittest.TestCase):
     def setUp(self):

@@ -13,6 +13,7 @@
 - **A repair for stores you already have in Lutris.** One command, and one command to undo it.
 - **GOG Galaxy updates that finish.** On Linux its update can fail with "Update Problem" and come back for ever. The helper finishes it by itself and tells you when it is done. It never closes a game.
 - **Games with their own picture in the taskbar**, also when Linux shows only a small white window for them. It works by itself, for any store.
+- **An Epic icon that works.** A double-click on the icon next to the clock opens the Epic window again, a right-click opens its menu.
 - **No more black box** around the messages of your stores. The message stays, and you can click it.
 - **Your own files are safe.** It needs no administrator rights and does not change your games. One exception: old DOS games from GOG with a black picture get one line changed in their settings file, and you can undo it.
 
@@ -104,9 +105,11 @@ Don't trust it, check it. **One Python file**, no ready-made programs, no teleme
 
 **Stores in one paragraph:** each store gets its own prefix under GE-Proton through `umu-run`, with the settings from [Stores and settings](docs/STORES.md), and drive G: for the games. `repair` adds only missing environment settings to the entries of Lutris, keeps your own values, and saves the old file first. For GOG Galaxy the helper also finishes a [stuck update](docs/STORES.md#gog-galaxy-the-update-that-never-ends).
 
-**Messages in one paragraph:** Wine gives some windows with per-pixel transparency a 24-bit X11 window, so the alpha channel is lost and "nothing" becomes black. The helper listens for new windows of known store programs. A window that is a message gets `_NET_WM_WINDOW_OPACITY = 0` and an input shape that covers only the message, so clicks still reach the store. A second, 32-bit window of ours shows the same picture with everything outside the message transparent. Nothing is injected into the store, and Wine is not changed.
+**Messages in one paragraph:** Wine gives some windows with per-pixel transparency a 24-bit X11 window, so the alpha channel is lost and "nothing" becomes black. The helper listens for new windows of known store programs. A window that is a message gets `_NET_WM_WINDOW_OPACITY = 0` and an input shape that covers only the message, so clicks still reach the store. A second, 32-bit window of ours shows the same picture with everything outside the message transparent. For this, nothing is injected into the store, and Wine is not changed.
 
 **Taskbar pictures in one paragraph:** if a game names no icon, Wine puts its general symbol on the window. The helper recognises that symbol by comparing it with the one in Wine's `user32.dll`, reads the icon from the game's `.exe`, and sets it as `_NET_WM_ICON`. [More](docs/HOW-IT-WORKS.md#pictures-in-the-taskbar).
+
+**Tray icon in one paragraph:** the Epic launcher asks for the position of its icon at every click. Wine's `Shell_NotifyIconGetRect` is an empty stub (`E_NOTIMPL`), and the launcher then drops the click. The helper writes 24 bytes into the memory of the launcher process, so that this function answers. This is the only place where it changes a running program. It checks that it is the known stub first, never touches a game or a file, and `tray off` switches it off. [More](docs/HOW-IT-WORKS.md#the-tray-icon-of-epic).
 
 It was written with Claude and has **not** had an independent security review. If you can do one, please do.
 
@@ -122,6 +125,7 @@ game-store-helper check                   look at your system and your stores
 game-store-helper repair [STORE]          give stores in Lutris the tested settings, finish a stuck update of GOG
 game-store-helper auto [on | off]          repair stuck updates of GOG automatically (on at the beginning)
 game-store-helper icons [on | off]         give games their picture in the taskbar (on at the beginning)
+game-store-helper tray [on | off]          make Epic's icon next to the clock react to clicks (on at the beginning)
 game-store-helper undo                    take back what repair changed
 game-store-helper test                    show a test message
 game-store-helper status                  the message helper: is it running, how many messages were repaired
