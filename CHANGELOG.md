@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.8.0 - not published yet
+## 0.8.0
 
 - Games from Epic start at once when Epic is already open, through a shortcut from Lutris (`shortcuts on`). Before, the first start could hang until you clicked again, for example after you closed a game and wanted to play on. On our PC the window of Kingdom Come: Deliverance II now comes after 5 seconds, 4 of 4 starts; Hogwarts Legacy starts the same way
 - The cause: Lutris asks Proton to wait until every program of the store has ended, and Epic stays open next to the clock. The helper now gives the start link directly to the open Epic. This also leaves no waiting programs behind; before, one was left after every start
